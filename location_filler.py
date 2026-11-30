@@ -28,31 +28,26 @@ import run_log
 
 FILL_WORKERS = 5       # parallel lookups within a pass
 PASS_INTERVAL = 20     # seconds between passes
-RESOLVE_ATTEMPTS = 3   # retries for the flaky pfbid login walls
 
 _stop = threading.Event()
 
 
 def _resolve_pfbid_row(pfbid):
-    for attempt in range(RESOLVE_ATTEMPTS):
-        try:
-            res = resolve_pfbid(pfbid)
-            numeric = res.get("id")
-            loc = res.get("current_city") or res.get("hometown") or ""
-            if numeric and numeric != pfbid:
-                author_db.merge_author(pfbid, numeric, loc or None)
-                extra = f" | {loc}" if loc else ""
-                run_log.log(f"🧰 Resolved {pfbid[:25]}... -> {numeric}{extra}")
-            else:
-                # page rendered but no numeric id anywhere - keep pfbid key
-                author_db.set_location(pfbid, loc)
-            return
-        except Exception:
-            if attempt < RESOLVE_ATTEMPTS - 1:
-                time.sleep(3 * (attempt + 1))
-    # permanently login-walled - mark attempted so we stop retrying
-    author_db.set_location(pfbid, "")
-    run_log.log(f"🧰 pfbid resolve failed (gave up): {pfbid[:25]}...")
+    # single attempt - no retries; failures are marked '' and never rechecked
+    try:
+        res = resolve_pfbid(pfbid)
+        numeric = res.get("id")
+        loc = res.get("current_city") or res.get("hometown") or ""
+        if numeric and numeric != pfbid:
+            author_db.merge_author(pfbid, numeric, loc or None)
+            extra = f" | {loc}" if loc else ""
+            run_log.log(f"🧰 Resolved {pfbid[:25]}... -> {numeric}{extra}")
+        else:
+            # page rendered but no numeric id anywhere - keep pfbid key
+            author_db.set_location(pfbid, loc)
+    except Exception:
+        author_db.set_location(pfbid, "")
+        run_log.log(f"🧰 pfbid resolve failed: {pfbid[:25]}...")
 
 
 def _fill_numeric(uid):
