@@ -602,16 +602,17 @@ class ScraperThread(QThread):
         self.finished_signal.emit(True, f"Successfully scraped {all_posts_count} posts from {total_pages} page(s)")
     
     def scrape_group_posts(self):
-        """Scrape posts from one or more groups IN PARALLEL.
+        """Scrape posts from one or more groups in parallel.
 
-        Each group gets its own producer thread fetching posts; all posts
-        from every group go into one shared queue, and a pool of
-        COMMENT_WORKERS consumers pulls from it (from any group) to fetch
-        comments and save authors.
+        Groups run in parallel with each other, but WITHIN each group the
+        flow alternates: fetch a batch of 10 posts -> scrape those comments
+        (blocking) -> back to fetching. This paces the feed endpoint and
+        avoids the rate limit hit by continuous parallel pagination.
+        A global semaphore caps total concurrent comment requests.
         """
         import time as _time
-        import queue as _queue
         import threading as _threading
+        from concurrent.futures import ThreadPoolExecutor
         from author_pipeline import process_single_post_saved, COMMENT_WORKERS
 
         urls = self.params['urls']  # List of URLs
@@ -629,11 +630,21 @@ class ScraperThread(QThread):
         comment_scraper.FB_DTSG = self.fb_dtsg or ""
         group_post_scraper_v2.FB_DTSG = self.fb_dtsg or ""
 
-        q = _queue.Queue()
+        # Global cap on concurrent comment requests across ALL groups
+        comment_slots = _threading.BoundedSemaphore(COMMENT_WORKERS)
         total_groups = len(urls)
+        processed = {"n": 0}
+        lock = _threading.Lock()
+
+        def process_post(gid, post):
+            run_log.set_source("group", gid)
+            with comment_slots:
+                process_single_post_saved(post, "group_post", cookies=self.cookies)
+            with lock:
+                processed["n"] += 1
 
         def producer(url, idx):
-            """One producer per group: fetches posts, pushes them to the queue."""
+            """One thread per group: fetch 10 posts -> comments -> fetch -> ..."""
             try:
                 self.log(f"\n[Group {idx}/{total_groups}] Processing URL: {url}")
                 group_id = extract_group_id_from_url(url, cookies=self.cookies)
@@ -644,12 +655,16 @@ class ScraperThread(QThread):
                 self.log(f"[Group {idx}] ✅ Extracted Group ID: {group_id}")
                 run_log.set_source("group", group_id)
 
-                def enqueue(batch_posts, total_so_far, total_limit):
-                    for p in batch_posts:
-                        q.put((group_id, p))
+                def process_batch(batch_posts, total_so_far, total_limit):
+                    # BLOCKING: scrape this batch's comments before the
+                    # producer fetches more posts
+                    self.log(f"[Group {idx}] 📦 Batch of {len(batch_posts)} posts -> scraping comments...")
+                    with ThreadPoolExecutor(max_workers=COMMENT_WORKERS) as pool:
+                        list(pool.map(lambda p: process_post(group_id, p), batch_posts))
+                    self.log(f"[Group {idx}] ✓ Batch done ({total_so_far}/{total_limit}) - back to fetching posts")
 
                 fetch_group_posts(count, min_comments, batch_size=10,
-                                  on_batch_complete=enqueue,
+                                  on_batch_complete=process_batch,
                                   resume=self.params.get('resume', False),
                                   deadline=deadline,
                                   group_id=group_id)
@@ -661,55 +676,17 @@ class ScraperThread(QThread):
                              f"running; resume later picks up from the saved cursor.")
             except Exception as e:
                 self.log(f"[Group {idx}] ❌ Error: {e}")
-            finally:
-                q.put(None)  # producer finished sentinel
 
-        processed = {"n": 0}
-        lock = _threading.Lock()
-
-        def consumer():
-            """Shared comment worker: processes posts from ANY group."""
-            while True:
-                item = q.get()
-                try:
-                    if item is None:
-                        return
-                    group_id, post = item
-                    run_log.set_source("group", group_id)
-                    process_single_post_saved(post, "group_post", cookies=self.cookies)
-                    with lock:
-                        processed["n"] += 1
-                        if processed["n"] % 10 == 0:
-                            self.log(f"📊 {processed['n']} posts processed across "
-                                     f"{total_groups} group(s)")
-                except Exception as e:
-                    run_log.log(f"❌ Consumer error: {e}")
-                finally:
-                    q.task_done()
-
-        # Start one producer per group + shared consumer pool
+        # One producer thread per group (they run in parallel with each other)
         producers = [
             _threading.Thread(target=producer, args=(url, i), daemon=True)
             for i, url in enumerate(urls, 1)
         ]
-        consumers = [
-            _threading.Thread(target=consumer, daemon=True)
-            for _ in range(COMMENT_WORKERS)
-        ]
-        for t in consumers:
-            t.start()
         for t in producers:
             t.start()
         for t in producers:
             t.join()
 
-        # All producers done - one sentinel per consumer to shut them down
-        for _ in consumers:
-            q.put(None)
-        for t in consumers:
-            t.join()
-
-        import time as _time
         time_up = deadline is not None and _time.time() > deadline
         self.finished_signal.emit(
             True,
