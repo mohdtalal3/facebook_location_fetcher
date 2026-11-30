@@ -31,7 +31,7 @@ def main():
 
     rows = conn.execute(
         "SELECT user_id, first_name, last_name, gender, location, status, "
-        "comment_count, updated_at FROM authors "
+        "last_comment_date, comment_count, updated_at FROM authors "
         "WHERE user_id NOT GLOB 'pfbid*' AND location IS NOT NULL "
         "ORDER BY comment_count DESC, user_id"
     ).fetchall()
@@ -39,11 +39,13 @@ def main():
     with open(out_path, "w", encoding="utf-8-sig", newline="") as f:
         w = csv.writer(f)
         w.writerow(["user_id", "first_name", "last_name", "gender",
-                    "location", "status", "comment_count", "updated_at"])
+                    "location", "status", "last_comment_date",
+                    "comment_count", "updated_at"])
         for r in rows:
             w.writerow([r["user_id"], r["first_name"], r["last_name"],
                         r["gender"], r["location"] or "", r["status"] or "",
-                        r["comment_count"], r["updated_at"]])
+                        r["last_comment_date"] or "", r["comment_count"],
+                        r["updated_at"]])
 
     located = sum(1 for r in rows if r["location"])
     print(f"Exported {len(rows):,} final numeric-ID authors -> {out_path}")

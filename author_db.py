@@ -43,6 +43,8 @@ def _get_conn():
                     ELSE 'pending'
                 END
             """)
+        if "last_comment_date" not in cols:
+            _conn.execute("ALTER TABLE authors ADD COLUMN last_comment_date TEXT")
         _conn.execute("""
             CREATE TABLE IF NOT EXISTS scraped_posts (
                 post_id    TEXT PRIMARY KEY,
@@ -198,16 +200,23 @@ def upsert_author_counts(counts, locations=None):
     with _lock:
         for uid, info in counts.items():
             location = (locations or {}).get(uid)
+            # latest comment date: ISO string (lexicographic MAX works),
+            # converted from the unix timestamp tracked in the pipeline
+            last_ts = info.get("last_comment_ts") or 0
+            last_date = (datetime.fromtimestamp(last_ts).isoformat(timespec="seconds")
+                         if last_ts else None)
             _get_conn().execute(
                 """
-                INSERT INTO authors (user_id, first_name, last_name, gender, location, status, comment_count, updated_at)
-                VALUES (?, ?, ?, ?, ?, 'pending', ?, ?)
+                INSERT INTO authors (user_id, first_name, last_name, gender, location, status,
+                                     last_comment_date, comment_count, updated_at)
+                VALUES (?, ?, ?, ?, ?, 'pending', ?, ?, ?)
                 ON CONFLICT(user_id) DO UPDATE SET
                     comment_count = comment_count + excluded.comment_count,
                     first_name = COALESCE(authors.first_name, excluded.first_name),
                     last_name  = COALESCE(authors.last_name,  excluded.last_name),
                     gender     = COALESCE(authors.gender,     excluded.gender),
                     location   = COALESCE(NULLIF(excluded.location, ''), authors.location),
+                    last_comment_date = MAX(authors.last_comment_date, excluded.last_comment_date),
                     updated_at = excluded.updated_at
                 """,
                 (
@@ -216,6 +225,7 @@ def upsert_author_counts(counts, locations=None):
                     info.get("last_name"),
                     info.get("gender"),
                     location,
+                    last_date,
                     info.get("count", 0),
                     now,
                 ),

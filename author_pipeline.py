@@ -49,7 +49,7 @@ def _split_name(name):
     return parts[0], (parts[1] if len(parts) > 1 else None)
 
 
-def _count_author(counts, author_id, author_name, gender):
+def _count_author(counts, author_id, author_name, gender, created_time=None):
     if not author_id:
         return
     info = counts[author_id]
@@ -59,6 +59,11 @@ def _count_author(counts, author_id, author_name, gender):
         info["last_name"] = last
         info["gender"] = (gender or "").lower() or None
     info["count"] += 1
+    # track the LATEST comment date seen for this author
+    if created_time:
+        ts = int(created_time)
+        if ts > info.get("last_comment_ts", 0):
+            info["last_comment_ts"] = ts
 
 
 def _save_counts(counts, cookies=None):
@@ -82,12 +87,14 @@ def _save_counts(counts, cookies=None):
 
 
 def _aggregate(comments):
-    """Count authors (comments + replies) from a list of fetched comments."""
-    counts = defaultdict(lambda: {"first_name": None, "last_name": None, "gender": None, "count": 0})
+    """Count authors (comments + replies) from a list of fetched comments,
+    tracking each author's latest comment timestamp."""
+    counts = defaultdict(lambda: {"first_name": None, "last_name": None, "gender": None,
+                                  "count": 0, "last_comment_ts": 0})
     for c in comments:
-        _count_author(counts, c.get("author_id"), c.get("author"), c.get("gender"))
+        _count_author(counts, c.get("author_id"), c.get("author"), c.get("gender"), c.get("created_time"))
         for r in c.get("replies", []):
-            _count_author(counts, r.get("author_id"), r.get("author"), r.get("gender"))
+            _count_author(counts, r.get("author_id"), r.get("author"), r.get("gender"), r.get("created_time"))
     return counts
 
 

@@ -41,3 +41,6 @@ chromedata1/
 fb_dtsg.txt
 browser.json
 login.py
+
+# HAR captures (contain session data)
+*.har

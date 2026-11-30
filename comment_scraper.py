@@ -334,6 +334,7 @@ def collect_comments(comments_block, results):
             "author_url": author.get("url"),
             "gender": (author.get("gender") or "").lower() or None,
             "text": (n.get("body") or {}).get("text", ""),
+            "created_time": n.get("created_time"),
             "reaction_count": total_reactions,
             "_feedback_id": fb["id"],  # Internal use only (for fetching replies)
             "_expansion_token": fb["expansion_info"]["expansion_token"]  # Internal use only
@@ -437,6 +438,7 @@ def fetch_replies(comment, cookies=None):
             "author_url": author.get("url"),
             "gender": (author.get("gender") or "").lower() or None,
             "text": (n.get("body") or {}).get("text", ""),
+            "created_time": n.get("created_time"),
             "reaction_count": total_reactions
         })
 
