@@ -204,13 +204,30 @@ def _get_full(url, headers, cookies=None, max_hops=2):
     return r
 
 
+def _is_login_wall(resp):
+    """True when the response is a login wall (profile requires auth) -
+    NOT the same as a degraded render, and not worth retrying."""
+    if "/login" in (resp.url or ""):
+        return True
+    body = resp.text or ""
+    return ("Log into Facebook" in body or "Entre para" in body
+            or "login_form" in body)
+
+
 def _mobile_get(url, cookies=None):
-    """GET a mobile page: full-redirect aware + retries degraded renders
-    (Facebook intermittently serves 10-50KB stripped pages to datacenter
-    IPs; a full render is 250KB+). Degraded pages are retried on fresh
-    rotating IPs - they are a transient server state, not a verdict."""
+    """GET a mobile page: full-redirect aware.
+
+    Two kinds of small responses, handled differently:
+      - LOGIN WALL  -> fail fast, no retries (a fresh IP doesn't help;
+                       the profile needs authentication)
+      - DEGRADED RENDER (stripped page, no wall) -> retried up to 2x on
+        fresh rotating IPs (transient server state, not a verdict)"""
+    import run_log
     MH = {**BROWSER_HEADERS, "User-Agent": MOBILE_UA}
     r = _get_full(url, headers=MH, cookies=cookies)
+    if _is_login_wall(r):
+        run_log.log(f"🧰 login wall on {url[:60]} - fail fast (no retry)")
+        return r
     for _ in range(2):
         if len(r.text) >= 100_000:
             break
@@ -232,6 +249,10 @@ def get_location_about(user_id: str, cookies: dict | None = None) -> dict:
         cookies=cookies,
     )
     r.raise_for_status()
+    if _is_login_wall(r):
+        import run_log
+        run_log.log(f"🧰 login wall on desktop /about for {user_id} - fail fast")
+        raise ValueError(f"Login wall for {user_id!r} (profile requires authentication)")
     fields = _extract_fields(r.text)
 
     if not fields:
