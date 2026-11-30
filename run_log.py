@@ -10,7 +10,16 @@ AND is appended to the calling thread's source file with a timestamp.
 """
 import logging
 import os
+import sys
 import threading
+
+# Windows consoles default to cp1252 and raise UnicodeEncodeError on
+# emoji/box-drawing characters - force UTF-8 with safe fallback
+for _stream in (sys.stdout, sys.stderr):
+    try:
+        _stream.reconfigure(encoding="utf-8", errors="replace")
+    except Exception:
+        pass
 
 _tls = threading.local()
 _loggers = {}
@@ -25,7 +34,7 @@ def _logger_for(path):
             lg.setLevel(logging.INFO)
             lg.propagate = False
             if not lg.handlers:
-                fh = logging.FileHandler(path)
+                fh = logging.FileHandler(path, encoding="utf-8", errors="replace")
                 fh.setFormatter(
                     logging.Formatter("%(asctime)s | %(message)s", "%Y-%m-%d %H:%M:%S")
                 )
