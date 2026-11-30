@@ -62,7 +62,7 @@ FIELD_RE_ESCAPED = re.compile(
 #   aria-label="Stow, OH"                 (profile header line)
 MOBILE_UA = (
     "Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 "
-di    "(KHTML, like Gecko) Version/17.0 Mobile/15E148 Safari/604.1"
+    "(KHTML, like Gecko) Version/17.0 Mobile/15E148 Safari/604.1"
 )
 MOBILE_LOCATION_RE = re.compile(r'aria-label="Location,\s*([^"]+)"')
 MOBILE_HEADER_CITY_RE = re.compile(r'aria-label="([A-Za-z .\'-]+,\s*[A-Z]{2})"')
