@@ -20,7 +20,7 @@ _lock = threading.Lock()
 _pauses = {}                # channel -> epoch seconds pause ends
 _logged = {}                # channel -> last logged window (log once per window)
 
-RATE_LIMIT_MINUTES = 10
+RATE_LIMIT_MINUTES = 2
 
 
 def is_rate_limited(text, status_code=None):
