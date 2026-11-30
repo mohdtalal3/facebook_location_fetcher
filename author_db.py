@@ -26,10 +26,23 @@ def _get_conn():
                 last_name     TEXT,
                 gender        TEXT,
                 location      TEXT,
+                status        TEXT,
                 comment_count INTEGER NOT NULL DEFAULT 0,
                 updated_at    TEXT
             )
         """)
+        # Migration for DBs created before the status column existed
+        cols = [r[1] for r in _conn.execute("PRAGMA table_info(authors)")]
+        if "status" not in cols:
+            _conn.execute("ALTER TABLE authors ADD COLUMN status TEXT")
+            _conn.execute("""
+                UPDATE authors SET status = CASE
+                    WHEN location IS NOT NULL AND location != '' THEN 'done'
+                    WHEN user_id GLOB 'pfbid*' AND location = '' THEN 'pfbid_failed'
+                    WHEN location = '' THEN 'no_location'
+                    ELSE 'pending'
+                END
+            """)
         _conn.execute("""
             CREATE TABLE IF NOT EXISTS scraped_posts (
                 post_id    TEXT PRIMARY KEY,
@@ -96,10 +109,19 @@ def authors_pending_numeric():
 
 
 def set_location(user_id, location):
+    """Store a lookup outcome and update status accordingly:
+    found -> done | nothing on a pfbid row -> pfbid_failed | nothing on a
+    numeric row -> no_location (final)."""
+    if location:
+        status = "done"
+    elif str(user_id).startswith("pfbid"):
+        status = "pfbid_failed"
+    else:
+        status = "no_location"
     with _lock:
         _get_conn().execute(
-            "UPDATE authors SET location = ?, updated_at = ? WHERE user_id = ?",
-            (location, datetime.now().isoformat(timespec="seconds"), user_id),
+            "UPDATE authors SET location = ?, status = ?, updated_at = ? WHERE user_id = ?",
+            (location, status, datetime.now().isoformat(timespec="seconds"), user_id),
         )
         _get_conn().commit()
 
@@ -118,17 +140,20 @@ def merge_author(old_id, new_id, location=None):
             return
         conn.execute(
             """
-            INSERT INTO authors (user_id, first_name, last_name, gender, location, comment_count, updated_at)
-            VALUES (?, ?, ?, ?, ?, ?, ?)
+            INSERT INTO authors (user_id, first_name, last_name, gender, location, status, comment_count, updated_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?)
             ON CONFLICT(user_id) DO UPDATE SET
                 comment_count = comment_count + excluded.comment_count,
                 first_name = COALESCE(authors.first_name, excluded.first_name),
                 last_name  = COALESCE(authors.last_name,  excluded.last_name),
                 gender     = COALESCE(authors.gender,     excluded.gender),
                 location   = COALESCE(NULLIF(excluded.location, ''), authors.location),
+                status     = CASE WHEN excluded.location IS NOT NULL AND excluded.location != ''
+                                      THEN 'done' ELSE authors.status END,
                 updated_at = excluded.updated_at
             """,
-            (new_id, old[0], old[1], old[2], location, old[3],
+            (new_id, old[0], old[1], old[2], location,
+             "done" if location else "pending", old[3],
              datetime.now().isoformat(timespec="seconds")),
         )
         conn.execute("DELETE FROM authors WHERE user_id = ?", (old_id,))
@@ -151,8 +176,8 @@ def upsert_author_counts(counts, locations=None):
             location = (locations or {}).get(uid)
             _get_conn().execute(
                 """
-                INSERT INTO authors (user_id, first_name, last_name, gender, location, comment_count, updated_at)
-                VALUES (?, ?, ?, ?, ?, ?, ?)
+                INSERT INTO authors (user_id, first_name, last_name, gender, location, status, comment_count, updated_at)
+                VALUES (?, ?, ?, ?, ?, 'pending', ?, ?)
                 ON CONFLICT(user_id) DO UPDATE SET
                     comment_count = comment_count + excluded.comment_count,
                     first_name = COALESCE(authors.first_name, excluded.first_name),

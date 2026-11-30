@@ -30,7 +30,7 @@ def main():
     conn.row_factory = sqlite3.Row
 
     rows = conn.execute(
-        "SELECT user_id, first_name, last_name, gender, location, "
+        "SELECT user_id, first_name, last_name, gender, location, status, "
         "comment_count, updated_at FROM authors "
         "WHERE user_id NOT GLOB 'pfbid*' AND location IS NOT NULL "
         "ORDER BY comment_count DESC, user_id"
@@ -39,10 +39,10 @@ def main():
     with open(out_path, "w", encoding="utf-8-sig", newline="") as f:
         w = csv.writer(f)
         w.writerow(["user_id", "first_name", "last_name", "gender",
-                    "location", "comment_count", "updated_at"])
+                    "location", "status", "comment_count", "updated_at"])
         for r in rows:
             w.writerow([r["user_id"], r["first_name"], r["last_name"],
-                        r["gender"], r["location"] or "",
+                        r["gender"], r["location"] or "", r["status"] or "",
                         r["comment_count"], r["updated_at"]])
 
     located = sum(1 for r in rows if r["location"])
