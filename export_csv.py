@@ -1,7 +1,8 @@
 """Export numeric-ID authors from fb_authors.db to CSV.
 
-Only authors with real numeric IDs (pfbid-keyed rows are excluded).
-Includes authors with AND without location.
+Only FINAL rows: numeric-ID authors whose location check is done
+(found or confirmed nothing). Pending rows (NULL = filler hasn't
+checked yet) and pfbid-keyed rows are excluded.
 
 Usage:
     python3 export_csv.py                -> fb_authors.csv
@@ -31,7 +32,7 @@ def main():
     rows = conn.execute(
         "SELECT user_id, first_name, last_name, gender, location, "
         "comment_count, updated_at FROM authors "
-        "WHERE user_id NOT GLOB 'pfbid*' "
+        "WHERE user_id NOT GLOB 'pfbid*' AND location IS NOT NULL "
         "ORDER BY comment_count DESC, user_id"
     ).fetchall()
 
@@ -45,9 +46,10 @@ def main():
                         r["comment_count"], r["updated_at"]])
 
     located = sum(1 for r in rows if r["location"])
-    print(f"Exported {len(rows):,} numeric-ID authors -> {out_path}")
+    print(f"Exported {len(rows):,} final numeric-ID authors -> {out_path}")
     print(f"  with location    : {located:,}")
     print(f"  without location : {len(rows) - located:,}")
+    print(f"  (pending rows excluded - they're still in the filler queue)")
     print("  sorted by comment count (highest first)")
 
 
