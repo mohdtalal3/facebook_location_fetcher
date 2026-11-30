@@ -20,7 +20,7 @@ DOC_ID = "28591463417151325" # ProfileCometTimelineFeedRefetchQuery
 def retry_request(url, headers, data, proxies, max_retries=5):
     """Make a POST request with retry logic"""
     global PROXIES
-    from proxy_utils import rotate_static_proxy, is_proxy_infra_error, is_ip_blocked
+    from proxy_utils import refresh_proxy, is_proxy_infra_error, is_ip_blocked
 
     for attempt in range(1, max_retries + 1):
         try:
@@ -28,29 +28,29 @@ def retry_request(url, headers, data, proxies, max_retries=5):
             if r.status_code == 200:
                 return r
             if is_proxy_infra_error(status_code=r.status_code):
-                run_log.log(f"  🚫 Attempt {attempt}/{max_retries}: Proxy auth failed (HTTP {r.status_code}) — rotating static proxy...")
-                new_p = rotate_static_proxy()
+                run_log.log(f"  🚫 Attempt {attempt}/{max_retries}: Proxy auth failed (HTTP {r.status_code}) — refreshing proxy...")
+                new_p = refresh_proxy(proxies)
                 if new_p:
                     proxies = new_p
                     PROXIES = new_p
             elif is_ip_blocked(status_code=r.status_code, response_text=r.text):
-                run_log.log(f"  🛽 Attempt {attempt}/{max_retries}: Facebook blocked this IP (HTTP {r.status_code}) — rotating static proxy...")
-                new_p = rotate_static_proxy()
+                run_log.log(f"  🛽 Attempt {attempt}/{max_retries}: Facebook blocked this IP (HTTP {r.status_code}) — refreshing proxy...")
+                new_p = refresh_proxy(proxies)
                 if new_p:
                     proxies = new_p
                     PROXIES = new_p
             else:
                 run_log.log(f"  ⚠️ Attempt {attempt}/{max_retries}: Status {r.status_code}")
         except requests.exceptions.ProxyError as e:
-            run_log.log(f"  🚫 Attempt {attempt}/{max_retries}: Proxy unreachable — rotating static proxy...")
-            new_p = rotate_static_proxy()
+            run_log.log(f"  🚫 Attempt {attempt}/{max_retries}: Proxy unreachable — refreshing proxy...")
+            new_p = refresh_proxy(proxies)
             if new_p:
                 proxies = new_p
                 PROXIES = new_p
         except Exception as e:
             if is_proxy_infra_error(exc=e):
-                run_log.log(f"  🚫 Attempt {attempt}/{max_retries}: Proxy connection error — rotating static proxy...")
-                new_p = rotate_static_proxy()
+                run_log.log(f"  🚫 Attempt {attempt}/{max_retries}: Proxy connection error — refreshing proxy...")
+                new_p = refresh_proxy(proxies)
                 if new_p:
                     proxies = new_p
                     PROXIES = new_p
