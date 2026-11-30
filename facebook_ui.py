@@ -410,8 +410,6 @@ class ScraperThread(QThread):
             self._apply_proxy()
             if self.scraper_type == "simple_post":
                 self.scrape_simple_post()
-            elif self.scraper_type == "page_posts":
-                self.scrape_page_posts()
             elif self.scraper_type == "group_posts":
                 self.scrape_group_posts()
             else:
@@ -524,83 +522,6 @@ class ScraperThread(QThread):
 
         self.finished_signal.emit(True, f"Successfully scraped {total} post(s)")
 
-    def scrape_page_posts(self):
-        """Scrape posts from one or more pages"""
-        import time as _time
-        urls = self.params['urls']  # List of URLs
-        count = self.params['count']
-
-        # ONE shared deadline for the whole run (all pages together)
-        max_hours = self.params.get('max_hours', 0)
-        deadline = _time.time() + max_hours * 3600 if max_hours > 0 else None
-        if deadline:
-            self.log(f"⏱️ Global time limit: {max_hours} h for ALL pages in this run")
-
-        total_pages = len(urls)
-        all_posts_count = 0
-
-        for page_num, url in enumerate(urls, 1):
-            if deadline and _time.time() > deadline:
-                self.log(f"\n⏱️ Global time limit reached - skipping remaining page(s). "
-                         f"The location filler keeps running.")
-                break
-
-            self.log(f"\n[Page {page_num}/{total_pages}] Processing URL: {url}")
-            
-            # Extract page ID from URL
-            self.log(f"  Extracting page ID...")
-            page_id = extract_user_id_from_url(url, cookies=self.cookies)
-            
-            if not page_id:
-                self.log(f"  ❌ Could not extract page ID from URL")
-                continue
-            
-            self.log(f"  ✅ Extracted Page ID: {page_id}")
-            run_log.set_source("page", page_id)
-            
-            try:
-                # Update the USER_ID in post_scraper
-                post_scraper.USER_ID = page_id
-                post_scraper.BASE_HEADERS["referer"] = f"https://www.facebook.com/profile.php?id={page_id}"
-                
-                # Update cookies and fb_dtsg in post_scraper if provided
-                if self.cookies:
-                    post_scraper.COOKIES = self.cookies
-                else:
-                    post_scraper.COOKIES = {}
-                
-                if self.fb_dtsg:
-                    post_scraper.FB_DTSG = self.fb_dtsg
-                    comment_scraper.FB_DTSG = self.fb_dtsg
-                else:
-                    post_scraper.FB_DTSG = ""
-                    comment_scraper.FB_DTSG = ""
-                
-                min_comments = self.params.get('min_comments', 0)
-                batch_size = 10  # Process in batches of 10
-
-                # Define callback to process each batch
-                def process_batch(batch_posts, total_so_far, total_limit):
-                    self.log(f"  Processing batch of {len(batch_posts)} posts ({total_so_far}/{total_limit})...")
-                    process_post_batch(batch_posts, "page_post", cookies=self.cookies)
-                    self.log(f"  ✓ Batch done. Authors in DB so far.")
-
-                self.log(f"  Fetching {count} posts from page {page_id} (batch size: {batch_size})...")
-                posts = fetch_page_posts(count, min_comments, batch_size=batch_size,
-                                         on_batch_complete=process_batch,
-                                         resume=self.params.get('resume', False),
-                                         deadline=deadline)
-                
-                self.log(f"  ✓ Completed: {len(posts)} posts processed")
-                
-                all_posts_count += len(posts)
-                
-            except Exception as e:
-                self.log(f"  ❌ Error processing page: {e}")
-                continue
-        
-        self.finished_signal.emit(True, f"Successfully scraped {all_posts_count} posts from {total_pages} page(s)")
-    
     def scrape_group_posts(self):
         """Scrape posts from one or more groups in parallel.
 
@@ -756,12 +677,10 @@ class FacebookScraperUI(QMainWindow):
         
         # Create tabs
         self.simple_post_tab = self.create_simple_post_tab()
-        self.page_posts_tab = self.create_page_posts_tab()
-        self.group_posts_tab = self.create_group_posts_tab()
-        
+        self.posts_tab = self.create_group_posts_tab()
+
         self.tabs.addTab(self.simple_post_tab, "Simple Post")
-        self.tabs.addTab(self.page_posts_tab, "Page Posts")
-        self.tabs.addTab(self.group_posts_tab, "Group Posts")
+        self.tabs.addTab(self.posts_tab, "Posts (Groups + Pages)")
         
         # Progress bar
         self.progress_bar = QProgressBar()
@@ -814,76 +733,6 @@ class FacebookScraperUI(QMainWindow):
         scrape_btn = QPushButton("🚀 Scrape Comments")
         scrape_btn.setStyleSheet("QPushButton { background-color: #4CAF50; color: white; font-size: 14px; padding: 10px; }")
         scrape_btn.clicked.connect(self.scrape_simple_post)
-        layout.addWidget(scrape_btn)
-        
-        layout.addStretch()
-        return tab
-    
-    def create_page_posts_tab(self):
-        """Create the Page Posts tab"""
-        tab = QWidget()
-        layout = QVBoxLayout()
-        tab.setLayout(layout)
-        
-        # Cookie button
-        cookie_btn = QPushButton("🍪 Configure Cookies & FB_DTSG (Optional)")
-        cookie_btn.setStyleSheet("QPushButton { background-color: #9C27B0; color: white; font-size: 12px; padding: 8px; }")
-        cookie_btn.clicked.connect(self.configure_cookies)
-        layout.addWidget(cookie_btn)
-        
-        # Input group
-        input_group = QGroupBox("Page Input (Multiple URLs Supported)")
-        input_layout = QVBoxLayout()
-        input_group.setLayout(input_layout)
-        
-        # URL input (textarea for multiple URLs)
-        input_layout.addWidget(QLabel("Page URLs (one per line):"))
-        self.page_urls = QTextEdit()
-        self.page_urls.setPlaceholderText("https://www.facebook.com/profile.php?id=...\nhttps://www.facebook.com/...\n(one URL per line)")
-        self.page_urls.setMaximumHeight(100)
-        input_layout.addWidget(self.page_urls)
-        
-        # Post count
-        count_layout = QHBoxLayout()
-        count_layout.addWidget(QLabel("Number of posts:"))
-        self.page_post_count = QSpinBox()
-        self.page_post_count.setMinimum(0)
-        self.page_post_count.setMaximum(100000)
-        self.page_post_count.setValue(5)
-        self.page_post_count.setToolTip("Number of posts to fetch. 0 = unlimited (run until the feed ends or the time limit hits).")
-        self.page_post_count.setMinimumWidth(150)
-        count_layout.addWidget(self.page_post_count)
-        count_layout.addStretch()
-        input_layout.addLayout(count_layout)
-        
-        # Comment threshold
-        comment_layout = QHBoxLayout()
-        comment_layout.addWidget(QLabel("Min comments (0 = all posts):"))
-        self.page_min_comments = QSpinBox()
-        self.page_min_comments.setMinimum(0)
-        self.page_min_comments.setMaximum(10000)
-        self.page_min_comments.setValue(0)
-        self.page_min_comments.setToolTip("Only scrape posts with at least this many comments. Set to 0 to include all posts.")
-        comment_layout.addWidget(self.page_min_comments)
-        self.page_resume = QCheckBox("Resume from last position")
-        self.page_resume.setToolTip("Continue from the pagination cursor saved during the last run for this page.")
-        comment_layout.addWidget(self.page_resume)
-        comment_layout.addWidget(QLabel("Time limit (hrs, 0 = ∞):"))
-        self.page_max_hours = QSpinBox()
-        self.page_max_hours.setMinimum(0)
-        self.page_max_hours.setMaximum(720)
-        self.page_max_hours.setValue(0)
-        self.page_max_hours.setToolTip("Stop scraping after this many hours (0 = run until post count is reached). The location filler keeps running afterwards.")
-        comment_layout.addWidget(self.page_max_hours)
-        comment_layout.addStretch()
-        input_layout.addLayout(comment_layout)
-        
-        layout.addWidget(input_group)
-        
-        # Scrape button
-        scrape_btn = QPushButton("🚀 Scrape Page Posts")
-        scrape_btn.setStyleSheet("QPushButton { background-color: #2196F3; color: white; font-size: 14px; padding: 10px; }")
-        scrape_btn.clicked.connect(self.scrape_page_posts)
         layout.addWidget(scrape_btn)
         
         layout.addStretch()
@@ -978,31 +827,6 @@ class FacebookScraperUI(QMainWindow):
         self.log(f"Starting simple post scraper for {len(urls)} URL(s)...")
         params = {'urls': urls}
         self.start_scraping("simple_post", params)
-    
-    def scrape_page_posts(self):
-        """Start scraping posts from page URLs"""
-        urls_text = self.page_urls.toPlainText().strip()
-        count = self.page_post_count.value()
-        min_comments = self.page_min_comments.value()
-        
-        if not urls_text:
-            self.show_error("Please enter page URLs")
-            return
-        
-        # Parse URLs
-        urls = [url.strip() for url in urls_text.split('\n') if url.strip()]
-        
-        if not urls:
-            self.show_error("No valid URLs found")
-            return
-        
-        # Start scraping in background thread
-        comment_filter_msg = f" with min {min_comments} comments" if min_comments > 0 else ""
-        self.log(f"Starting page posts scraper for {len(urls)} page(s) (fetching {count} posts each{comment_filter_msg})...")
-        params = {'urls': urls, 'count': count, 'min_comments': min_comments,
-                  'resume': self.page_resume.isChecked(),
-                  'max_hours': self.page_max_hours.value()}
-        self.start_scraping("page_posts", params)
     
     def scrape_group_posts(self):
         """Start scraping posts from group URLs"""
