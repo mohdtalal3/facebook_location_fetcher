@@ -1,0 +1,174 @@
+"""SQLite storage for comment authors scraped from Facebook posts.
+
+Tables:
+    authors        - one row per unique commenter (by user id)
+    scraped_posts  - post ids already processed (dedup across runs)
+"""
+import sqlite3
+import threading
+from datetime import datetime
+
+DB_PATH = "fb_authors.db"
+
+_conn = None
+_lock = threading.Lock()
+
+
+def _get_conn():
+    global _conn
+    if _conn is None:
+        _conn = sqlite3.connect(DB_PATH, check_same_thread=False)
+        _conn.execute("PRAGMA journal_mode=WAL")
+        _conn.execute("""
+            CREATE TABLE IF NOT EXISTS authors (
+                user_id       TEXT PRIMARY KEY,
+                first_name    TEXT,
+                last_name     TEXT,
+                gender        TEXT,
+                location      TEXT,
+                comment_count INTEGER NOT NULL DEFAULT 0,
+                updated_at    TEXT
+            )
+        """)
+        _conn.execute("""
+            CREATE TABLE IF NOT EXISTS scraped_posts (
+                post_id    TEXT PRIMARY KEY,
+                post_type  TEXT,
+                scraped_at TEXT
+            )
+        """)
+        # Partial index: the location filler polls "location IS NULL" every
+        # few seconds - without this that's a full table scan per poll.
+        _conn.execute("""
+            CREATE INDEX IF NOT EXISTS idx_authors_pending_location
+            ON authors(user_id) WHERE location IS NULL
+        """)
+        _conn.commit()
+    return _conn
+
+
+def is_post_scraped(post_id):
+    with _lock:
+        row = _get_conn().execute(
+            "SELECT 1 FROM scraped_posts WHERE post_id = ?", (str(post_id),)
+        ).fetchone()
+    return row is not None
+
+
+def mark_post_scraped(post_id, post_type):
+    with _lock:
+        _get_conn().execute(
+            "INSERT OR IGNORE INTO scraped_posts (post_id, post_type, scraped_at) VALUES (?, ?, ?)",
+            (str(post_id), post_type, datetime.now().isoformat(timespec="seconds")),
+        )
+        _get_conn().commit()
+
+
+def author_count():
+    with _lock:
+        return _get_conn().execute("SELECT COUNT(*) FROM authors").fetchone()[0]
+
+
+def known_user_ids():
+    with _lock:
+        return {r[0] for r in _get_conn().execute("SELECT user_id FROM authors")}
+
+
+def authors_pending_pfbids():
+    """Author ids still stored under a pfbid key AND never attempted
+    (location IS NULL). Failed attempts ('') and resolved-but-unkeyed rows
+    (location set) are left alone. GLOB (case-sensitive prefix) so SQLite
+    can use the primary-key index."""
+    with _lock:
+        return [r[0] for r in _get_conn().execute(
+            "SELECT user_id FROM authors "
+            "WHERE user_id GLOB 'pfbid*' AND location IS NULL")]
+
+
+def authors_pending_numeric():
+    """Numeric-id authors whose location was never looked up (NULL = pending;
+    empty string = attempted before and failed, not retried).
+    Uses the partial index on location IS NULL."""
+    with _lock:
+        return [r[0] for r in _get_conn().execute(
+            "SELECT user_id FROM authors "
+            "WHERE location IS NULL AND user_id NOT GLOB 'pfbid*'")]
+
+
+def set_location(user_id, location):
+    with _lock:
+        _get_conn().execute(
+            "UPDATE authors SET location = ?, updated_at = ? WHERE user_id = ?",
+            (location, datetime.now().isoformat(timespec="seconds"), user_id),
+        )
+        _get_conn().commit()
+
+
+def merge_author(old_id, new_id, location=None):
+    """Move old row's count into new_id's row (created if needed), coalescing
+    name/gender/location, then delete the old row. Used when a pfbid key is
+    resolved to its numeric id."""
+    with _lock:
+        conn = _get_conn()
+        old = conn.execute(
+            "SELECT first_name, last_name, gender, comment_count FROM authors WHERE user_id = ?",
+            (old_id,),
+        ).fetchone()
+        if not old:
+            return
+        conn.execute(
+            """
+            INSERT INTO authors (user_id, first_name, last_name, gender, location, comment_count, updated_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?)
+            ON CONFLICT(user_id) DO UPDATE SET
+                comment_count = comment_count + excluded.comment_count,
+                first_name = COALESCE(authors.first_name, excluded.first_name),
+                last_name  = COALESCE(authors.last_name,  excluded.last_name),
+                gender     = COALESCE(authors.gender,     excluded.gender),
+                location   = COALESCE(NULLIF(excluded.location, ''), authors.location),
+                updated_at = excluded.updated_at
+            """,
+            (new_id, old[0], old[1], old[2], location, old[3],
+             datetime.now().isoformat(timespec="seconds")),
+        )
+        conn.execute("DELETE FROM authors WHERE user_id = ?", (old_id,))
+        conn.commit()
+
+
+def upsert_author_counts(counts, locations=None):
+    """Insert/update authors from one processed batch.
+
+    counts:    {user_id: {"first_name", "last_name", "gender", "count"}}
+    locations: optional {user_id: location} for authors looked up in this run
+               (empty string = lookup attempted but failed)
+
+    Comment counts accumulate across batches and runs. Existing name/gender/
+    location values are kept unless the new value fills a gap.
+    """
+    now = datetime.now().isoformat(timespec="seconds")
+    with _lock:
+        for uid, info in counts.items():
+            location = (locations or {}).get(uid)
+            _get_conn().execute(
+                """
+                INSERT INTO authors (user_id, first_name, last_name, gender, location, comment_count, updated_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(user_id) DO UPDATE SET
+                    comment_count = comment_count + excluded.comment_count,
+                    first_name = COALESCE(authors.first_name, excluded.first_name),
+                    last_name  = COALESCE(authors.last_name,  excluded.last_name),
+                    gender     = COALESCE(authors.gender,     excluded.gender),
+                    location   = COALESCE(NULLIF(excluded.location, ''), authors.location),
+                    updated_at = excluded.updated_at
+                """,
+                (
+                    uid,
+                    info.get("first_name"),
+                    info.get("last_name"),
+                    info.get("gender"),
+                    location,
+                    info.get("count", 0),
+                    now,
+                ),
+            )
+        _get_conn().commit()

@@ -1,0 +1,258 @@
+"""
+Facebook profile location lookup by user ID (or username).
+
+Analyzed from www.facebook.com.har (logged-out visit to a profile's /about page):
+the location data ("Lives in ...", "From ...") is embedded directly in the HTML
+of https://www.facebook.com/<id>/about as Relay/GraphQL normalization JSON:
+
+    "text":"Lives in Karachi, Pakistan"},"field_type":"current_city",...
+    "text":"From Karachi, Pakistan"},"field_type":"hometown",...
+
+No tokens or cookies needed. A proxy can be set via .env:
+    SCRAPPER_PROXY=http://user:pass@host:port
+
+Usage:
+    python fb_location.py 799828081              # single lookup
+    python fb_location.py arsalan.shamsi --json  # machine-readable output
+    python fb_location.py --file ids.txt         # async batch, 20 at a time
+    python fb_location.py --file ids.txt -c 10 -o results.csv
+"""
+
+import argparse
+import csv
+import json
+import os
+import re
+import sys
+import threading
+
+import requests
+from dotenv import load_dotenv
+
+load_dotenv()
+
+DESKTOP_UA = (
+    "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 "
+    "(KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
+)
+
+# Full browser-like header set — required, otherwise FB returns a 400 error page
+BROWSER_HEADERS = {
+    "User-Agent": DESKTOP_UA,
+    "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+    "Accept-Language": "en-US,en;q=0.9",
+    "Sec-Fetch-Dest": "document",
+    "Sec-Fetch-Mode": "navigate",
+    "Sec-Fetch-Site": "none",
+    "Sec-Fetch-User": "?1",
+    "Upgrade-Insecure-Requests": "1",
+}
+
+# "text":"Lives in Karachi, Pakistan"},"field_type":"current_city"
+FIELD_RE = re.compile(
+    r'"text":"((?:[^"\\]|\\.)*)"\s*}\s*,\s*"field_type":"(current_city|hometown)"'
+)
+# escaped variant inside HTML script blobs: \"text\":\"...\"},\"field_type\":\"...\"
+FIELD_RE_ESCAPED = re.compile(
+    r'\\"text\\":\\"((?:[^"\\]|\\.)*)\\"\\s*}\\s*,\\s*\\"field_type\\":\\"(current_city|hometown)\\"'
+)
+
+# m.facebook.com renders location server-side (www loads it client-side):
+#   aria-label="Location,   Stow, Ohio"   (About > Personal details row)
+#   aria-label="Stow, OH"                 (profile header line)
+MOBILE_UA = (
+    "Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 "
+    "(KHTML, like Gecko) Version/17.0 Mobile/15E148 Safari/604.1"
+)
+MOBILE_LOCATION_RE = re.compile(r'aria-label="Location,\s*([^"]+)"')
+MOBILE_HEADER_CITY_RE = re.compile(r'aria-label="([A-Za-z .\'-]+,\s*[A-Z]{2})"')
+
+# numeric id from the mobile redirect URL:
+#   https://m.facebook.com/p/Sue-Nelson-61569914051064/?...
+#   https://m.facebook.com/profile.php?id=61569914051064
+PFBID_REDIRECT_RE = re.compile(r'/(?:p/[^/?]*-(\d+)(?:/|\?|$)|profile\.php\?id=(\d+))')
+
+# Proxy from .env: SCRAPPER_PROXY=http://user:pass@host:port
+_proxy_url = os.getenv("ROTATING_PROXY", "").strip()
+PROXIES = {"http://": _proxy_url, "https://": _proxy_url} if _proxy_url else None
+REQUESTS_PROXIES = {"http": _proxy_url, "https": _proxy_url} if _proxy_url else None
+
+
+def _clean(s: str) -> str:
+    return s.replace("\\/", "/").replace('\\"', '"').replace("\\\\", "\\")
+
+
+def _extract_fields(text: str) -> dict:
+    """Pull current_city / hometown records out of the /about page HTML."""
+    fields = {}
+    for pattern in (FIELD_RE, FIELD_RE_ESCAPED):
+        for value, ftype in pattern.findall(text):
+            fields.setdefault(ftype, _clean(value))
+        if fields:
+            break
+    return fields
+
+
+def about_url(user_id: str) -> str:
+    if user_id.isdigit():
+        return f"https://www.facebook.com/profile.php?id={user_id}&sk=about"
+    return f"https://www.facebook.com/{user_id}/about"
+
+
+def mobile_url(user_id: str) -> str:
+    if user_id.isdigit():
+        return f"https://m.facebook.com/profile.php?id={user_id}"
+    return f"https://m.facebook.com/{user_id}"
+
+
+def _extract_mobile_fields(html: str) -> dict:
+    """Pull the location from the m.facebook.com profile page."""
+    m = MOBILE_LOCATION_RE.search(html)
+    if m:
+        return {"current_city": re.sub(r"\s+", " ", m.group(1)).strip()}
+    m = MOBILE_HEADER_CITY_RE.search(html)
+    if m:
+        return {"current_city": m.group(1)}
+    return {}
+
+
+def resolve_pfbid(pfbid: str, cookies: dict | None = None) -> dict:
+    """Resolve a pfbid author id to its numeric user id + location in ONE
+    logged-out request to m.facebook.com: the redirect URL contains the
+    numeric id, the page contains the location."""
+    r = requests.get(
+        f"https://m.facebook.com/{pfbid}",
+        headers={**BROWSER_HEADERS, "User-Agent": MOBILE_UA},
+        cookies=cookies,
+        proxies=REQUESTS_PROXIES,
+        timeout=30,
+    )
+    r.raise_for_status()
+
+    numeric = None
+    m = PFBID_REDIRECT_RE.search(r.url)
+    if m:
+        numeric = m.group(1) or m.group(2)
+    if not numeric:
+        # fb://profile/<id> app-link meta tag (present even when the
+        # redirect keeps a pfbid URL), then userID as fallback
+        m2 = (re.search(r'fb://profile/(\d+)', r.text)
+              or re.search(r'"userID":"(\d+)"', r.text))
+        if m2:
+            numeric = m2.group(1)
+
+    fields = _extract_mobile_fields(r.text)
+    if not numeric and not fields:
+        raise ValueError(
+            f"Could not resolve pfbid {pfbid[:25]}... "
+            f"(no numeric id or location in response)"
+        )
+    return {"id": numeric or pfbid, "status": "ok", **fields}
+
+
+def get_location_about(user_id: str, cookies: dict | None = None) -> dict:
+    """Desktop /about lookup — for numeric user ids only."""
+    r = requests.get(
+        about_url(user_id),
+        headers=BROWSER_HEADERS,
+        cookies=cookies,
+        proxies=REQUESTS_PROXIES,
+        timeout=30,
+    )
+    r.raise_for_status()
+    fields = _extract_fields(r.text)
+    if not fields:
+        raise ValueError(
+            f"No location fields found for {user_id!r} on desktop /about "
+            f"(profile may be private or have no public location)"
+        )
+    return {"id": user_id, "status": "ok", **fields}
+
+
+def run_batch(ids: list[str], concurrency: int, output: str | None):
+    """
+    Batch mode with up to `concurrency` parallel requests.
+
+    Note: implemented with a requests thread pool instead of asyncio/httpx —
+    Facebook login-walls httpx's TLS fingerprint even with identical headers,
+    while the requests client works.
+    """
+    from concurrent.futures import ThreadPoolExecutor
+
+    results: list[dict] = []
+    done = 0
+    total = len(ids)
+    lock = threading.Lock()
+
+    def worker(uid: str) -> dict:
+        nonlocal done
+        try:
+            res = get_location_about(uid)
+        except Exception as e:
+            res = {"id": uid, "status": "error", "error": str(e)}
+        with lock:
+            done += 1
+            loc = res.get("current_city") or res.get("hometown") or res.get("error", "?")
+            print(f"[{done}/{total}] {uid}: {loc}", flush=True)
+        return res
+
+    with ThreadPoolExecutor(max_workers=concurrency) as pool:
+        results = list(pool.map(worker, ids))
+
+    if output:
+        if output.endswith(".json"):
+            with open(output, "w") as f:
+                json.dump(results, f, indent=2, ensure_ascii=False)
+        else:
+            with open(output, "w", newline="") as f:
+                w = csv.DictWriter(
+                    f, fieldnames=["id", "status", "current_city", "hometown", "error"]
+                )
+                w.writeheader()
+                w.writerows(results)
+        print(f"\nsaved {len(results)} results -> {output}")
+
+    ok = sum(1 for r in results if r["status"] == "ok")
+    print(f"\ndone: {ok} ok, {len(results) - ok} failed")
+
+
+def main():
+    ap = argparse.ArgumentParser(description="Get a Facebook profile's location by user ID")
+    ap.add_argument("user_id", nargs="?", help="numeric user ID or username")
+    ap.add_argument("--file", help="text file with one user ID per line (async batch)")
+    ap.add_argument("-c", "--concurrency", type=int, default=20,
+                    help="max parallel requests in batch mode (default 20)")
+    ap.add_argument("-o", "--output", help="save batch results to .csv or .json")
+    ap.add_argument("--json", action="store_true", help="output JSON (single mode)")
+    args = ap.parse_args()
+
+    if args.file:
+        with open(args.file) as f:
+            ids = [line.strip() for line in f if line.strip() and not line.startswith("#")]
+        if not ids:
+            print("error: no IDs in file", file=sys.stderr)
+            sys.exit(1)
+        run_batch(ids, args.concurrency, args.output)
+        return
+
+    if not args.user_id:
+        ap.error("provide a user_id or --file")
+
+    try:
+        result = get_location_about(args.user_id)
+    except Exception as e:
+        print(f"error: {e}", file=sys.stderr)
+        sys.exit(1)
+
+    if args.json:
+        print(json.dumps(result, indent=2, ensure_ascii=False))
+    else:
+        print(f"User ID     : {result['id']}")
+        if "current_city" in result:
+            print(f"Current city: {result['current_city']}")
+        if "hometown" in result:
+            print(f"Hometown    : {result['hometown']}")
+
+
+if __name__ == "__main__":
+    main()
