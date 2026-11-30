@@ -64,10 +64,19 @@ def _count_author(counts, author_id, author_name, gender):
 def _save_counts(counts, cookies=None):
     """Save author counts to the DB without any location work.
 
-    Locations (and pfbid -> numeric resolution) are handled separately by
-    the background location_filler thread, so scraping never waits on
-    profile lookups.
+    pfbid keys with a REMEMBERED numeric mapping are re-keyed instantly
+    (no request, no pending row). Unknown pfbids are saved as pending
+    rows for the background filler, which also fills the mapping.
     """
+    counts = dict(counts)
+    for uid in [u for u in counts if str(u).startswith("pfbid")]:
+        numeric = author_db.get_numeric_for(uid)
+        if numeric:
+            info = counts.pop(uid)
+            if numeric in counts:
+                counts[numeric]["count"] += info["count"]
+            else:
+                counts[numeric] = info
     author_db.upsert_author_counts(counts)
     return counts
 

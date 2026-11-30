@@ -50,6 +50,14 @@ def _get_conn():
                 scraped_at TEXT
             )
         """)
+        # Persistent pfbid -> numeric id memory: once a pfbid is resolved,
+        # repeat sightings map instantly without any request
+        _conn.execute("""
+            CREATE TABLE IF NOT EXISTS pfbid_map (
+                pfbid      TEXT PRIMARY KEY,
+                numeric_id TEXT NOT NULL
+            )
+        """)
         # Partial index: the location filler polls "location IS NULL" every
         # few seconds - without this that's a full table scan per poll.
         _conn.execute("""
@@ -108,10 +116,26 @@ def authors_pending_numeric():
             "WHERE location IS NULL AND user_id NOT GLOB 'pfbid*'")]
 
 
+def get_numeric_for(pfbid):
+    """Return the remembered numeric id for a pfbid, or None."""
+    with _lock:
+        row = _get_conn().execute(
+            "SELECT numeric_id FROM pfbid_map WHERE pfbid = ?", (pfbid,)
+        ).fetchone()
+    return row[0] if row else None
+
+
+def save_mapping(pfbid, numeric_id):
+    """Remember a successful pfbid -> numeric conversion forever."""
+    with _lock:
+        _get_conn().execute(
+            "INSERT OR REPLACE INTO pfbid_map (pfbid, numeric_id) VALUES (?, ?)",
+            (pfbid, numeric_id),
+        )
+        _get_conn().commit()
+
+
 def set_location(user_id, location):
-    """Store a lookup outcome and update status accordingly:
-    found -> done | nothing on a pfbid row -> pfbid_failed | nothing on a
-    numeric row -> no_location (final)."""
     if location:
         status = "done"
     elif str(user_id).startswith("pfbid"):

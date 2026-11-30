@@ -34,12 +34,21 @@ _stop = threading.Event()
 
 def _resolve_pfbid_row(pfbid):
     run_log.set_source("filler", "locations")  # route this worker's logs
+
+    # Already know this pfbid's numeric id? Merge directly, zero requests.
+    known = author_db.get_numeric_for(pfbid)
+    if known:
+        author_db.merge_author(pfbid, known)
+        run_log.log(f"🧰 Mapped {pfbid[:25]}... -> {known} (no request needed)")
+        return
+
     # single attempt - no retries; failures are marked '' and never rechecked
     try:
         res = resolve_pfbid(pfbid)
         numeric = res.get("id")
         loc = res.get("current_city") or res.get("hometown") or ""
         if numeric and numeric != pfbid:
+            author_db.save_mapping(pfbid, numeric)   # remember forever
             author_db.merge_author(pfbid, numeric, loc or None)
             extra = f" | {loc}" if loc else ""
             run_log.log(f"🧰 Resolved {pfbid[:25]}... -> {numeric}{extra}")
