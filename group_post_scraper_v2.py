@@ -601,6 +601,7 @@ def fetch_posts(limit=10, min_comments=0, batch_size=10, on_batch_complete=None,
               f"keeps running after it)")
 
     while limit <= 0 or len(all_posts) < limit:
+        limit_reached = False
         if deadline and time.time() > deadline:
             run_log.log(f"⏱️ Scraping deadline reached - stopping. Saved cursor lets "
                   f"you resume later; the location filler continues until all "
@@ -726,31 +727,31 @@ def fetch_posts(limit=10, min_comments=0, batch_size=10, on_batch_complete=None,
                         continue
                 
                 post_data = extract_post_data(story_node, GROUP_NAME)
-                if post_data:
+                if post_data and (limit <= 0 or len(all_posts) < limit):
                     batch_posts.append(post_data)
                     all_posts.append(post_data)
                     posts_found += 1
                     run_log.log(f"  - Found post: {post_data['post_id']}")
-                    
+
                     # Check if we should process this batch
                     if batch_size > 0 and len(batch_posts) >= batch_size and on_batch_complete:
                         run_log.log(f"\n📦 Batch complete: {len(batch_posts)} posts. Total: {len(all_posts)}/{limit}")
                         on_batch_complete(batch_posts, len(all_posts), limit)
                         batch_posts = []  # Reset batch
-                    
+
                     if limit > 0 and len(all_posts) >= limit:
+                        limit_reached = True
                         break
-            
-            # Break outer loop if limit reached
-            if limit > 0 and len(all_posts) >= limit:
-                break
-            
+
+            # NOTE: no break here - keep iterating items so page_info
+            # (usually the last item) is still collected for the cursor
+
             # Look for pagination info
             if 'page_info' in item:
                 page_info = item['page_info']
                 if page_info.get('has_next_page'):
                     next_cursor = page_info.get('end_cursor')
-        
+
         run_log.log(f"Found {posts_found} posts on this page")
 
         # Persist cursor: saved for resume, cleared when the feed is exhausted
@@ -760,7 +761,7 @@ def fetch_posts(limit=10, min_comments=0, batch_size=10, on_batch_complete=None,
             cursor_store.clear_cursor("group", gid)
 
         # Check if we should continue
-        if not next_cursor or (limit > 0 and len(all_posts) >= limit):
+        if limit_reached or not next_cursor or (limit > 0 and len(all_posts) >= limit):
             run_log.log("No more pages or reached limit. Stopping.")
             break
         
