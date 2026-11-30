@@ -186,33 +186,35 @@ def _get_with_rate_limit(url, headers, cookies=None, attempts=2):
     return r
 
 
-def _mobile_get(url, cookies=None):
-    """GET a mobile page, following the JS redirect that stub pages use
-    (window.location.replace to the same URL with &hpir=1).
-
-    Facebook intermittently serves DEGRADED renders (10-50KB stripped
-    pages with no profile content) to datacenter IPs. A full render is
-    250KB+. Degraded pages are retried on a fresh rotating IP - they are
-    a transient server state, not a 'no location' verdict."""
-    MH = {**BROWSER_HEADERS, "User-Agent": MOBILE_UA}
-    r = _get_with_rate_limit(url, headers=MH, cookies=cookies)
-    if len(r.text) < 10000:
+def _get_full(url, headers, cookies=None, max_hops=2):
+    """GET that waits for the FULL page: if the response is a JS-redirect
+    stub (window.location.replace), follows it until real content arrives.
+    Works for both desktop and mobile responses."""
+    r = _get_with_rate_limit(url, headers=headers, cookies=cookies)
+    for _ in range(max_hops):
         m = JS_REDIRECT_RE.search(r.text)
-        if m:
-            target = m.group(1).replace("\\/", "/").replace("\\", "")
-            r2 = _get_with_rate_limit(target, headers=MH, cookies=cookies)
-            if len(r2.text) > len(r.text):
-                r = r2
-    # retry degraded renders (fresh IP each time via the rotating gateway)
+        if not m:
+            break
+        target = m.group(1).replace("\\/", "/").replace("\\", "")
+        r2 = _get_with_rate_limit(target, headers=headers, cookies=cookies)
+        if len(r2.text) > len(r.text):
+            r = r2
+        else:
+            break
+    return r
+
+
+def _mobile_get(url, cookies=None):
+    """GET a mobile page: full-redirect aware + retries degraded renders
+    (Facebook intermittently serves 10-50KB stripped pages to datacenter
+    IPs; a full render is 250KB+). Degraded pages are retried on fresh
+    rotating IPs - they are a transient server state, not a verdict."""
+    MH = {**BROWSER_HEADERS, "User-Agent": MOBILE_UA}
+    r = _get_full(url, headers=MH, cookies=cookies)
     for _ in range(2):
         if len(r.text) >= 100_000:
             break
-        r2 = _get_with_rate_limit(url, headers=MH, cookies=cookies)
-        if len(r2.text) < 10000:
-            m = JS_REDIRECT_RE.search(r2.text)
-            if m:
-                target = m.group(1).replace("\\/", "/").replace("\\", "")
-                r2 = _get_with_rate_limit(target, headers=MH, cookies=cookies)
+        r2 = _get_full(url, headers=MH, cookies=cookies)
         if len(r2.text) > len(r.text):
             r = r2
         if len(r.text) >= 100_000:
@@ -221,10 +223,10 @@ def _mobile_get(url, cookies=None):
 
 
 def get_location_about(user_id: str, cookies: dict | None = None) -> dict:
-    """Numeric-ID lookup: desktop /about first; if it has nothing, fall back
-    to the mobile profile page (which renders locations desktop doesn't,
-    once its JS redirect stub is followed)."""
-    r = _get_with_rate_limit(
+    """Numeric-ID lookup: desktop /about first (full-redirect aware); if it
+    has nothing, fall back to the mobile profile page (which renders
+    locations desktop doesn't)."""
+    r = _get_full(
         about_url(user_id),
         headers=BROWSER_HEADERS,
         cookies=cookies,
