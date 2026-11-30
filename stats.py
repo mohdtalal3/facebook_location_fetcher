@@ -27,7 +27,7 @@ def main():
     print("=" * 40)
     print("  Total with location      :", f"{located:>9,}")
     print("  Total with numeric ID    :", f"{numeric:>9,}")
-    print("  Total failed             :", f"{failed:>9,}")
+    print("  Total with no location   :", f"{failed:>9,}")
     print("  Total still pfbid        :", f"{pfbid:>9,}")
     print("  Total pending            :", f"{pending:>9,}")
     print("=" * 40)
