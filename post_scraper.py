@@ -495,7 +495,7 @@ def post_already_exists(post_id, base_folder, name_folder):
     return os.path.exists(post_file)
 
 
-def fetch_posts(limit=10, min_comments=0, batch_size=10, on_batch_complete=None, resume=False, max_hours=0):
+def fetch_posts(limit=10, min_comments=0, batch_size=10, on_batch_complete=None, resume=False, max_hours=0, deadline=None):
     """Fetch posts from Facebook page
 
     Args:
@@ -504,6 +504,9 @@ def fetch_posts(limit=10, min_comments=0, batch_size=10, on_batch_complete=None,
         batch_size: Number of posts to fetch before calling on_batch_complete callback
         on_batch_complete: Optional callback function(batch_posts, total_so_far, limit) called after each batch
         resume: Continue from the last saved pagination cursor (cursor_store)
+        max_hours: Stop scraping after this many hours (0 = unlimited)
+        deadline: Absolute epoch stop time shared across all pages in one
+                  run; when provided it overrides max_hours
     """
     import cursor_store
     global PAGE_NAME
@@ -519,17 +522,19 @@ def fetch_posts(limit=10, min_comments=0, batch_size=10, on_batch_complete=None,
             print(f"⏩ Resuming page {USER_ID} from saved cursor")
         else:
             print(f"ℹ️ No saved cursor for page {USER_ID}, starting from the top")
-    
+
     if min_comments > 0:
         print(f"📊 Filtering posts with at least {min_comments} comments")
 
     if batch_size > 0 and batch_size < limit:
         print(f"📦 Processing in batches of {batch_size} posts")
 
-    deadline = time.time() + max_hours * 3600 if max_hours > 0 else None
+    if deadline is None and max_hours > 0:
+        deadline = time.time() + max_hours * 3600
     if deadline:
-        print(f"⏱️ Time limit: {max_hours} hours (scraping stops at the deadline; "
-              f"the location filler keeps running)")
+        remaining = (deadline - time.time()) / 3600
+        print(f"⏱️ Scraping deadline in {remaining:.1f} h (the location filler "
+              f"keeps running after it)")
 
     while len(all_posts) < limit:
         if deadline and time.time() > deadline:

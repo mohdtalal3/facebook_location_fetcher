@@ -526,13 +526,25 @@ class ScraperThread(QThread):
 
     def scrape_page_posts(self):
         """Scrape posts from one or more pages"""
+        import time as _time
         urls = self.params['urls']  # List of URLs
         count = self.params['count']
-        
+
+        # ONE shared deadline for the whole run (all pages together)
+        max_hours = self.params.get('max_hours', 0)
+        deadline = _time.time() + max_hours * 3600 if max_hours > 0 else None
+        if deadline:
+            self.log(f"⏱️ Global time limit: {max_hours} h for ALL pages in this run")
+
         total_pages = len(urls)
         all_posts_count = 0
-        
+
         for page_num, url in enumerate(urls, 1):
+            if deadline and _time.time() > deadline:
+                self.log(f"\n⏱️ Global time limit reached - skipping remaining page(s). "
+                         f"The location filler keeps running.")
+                break
+
             self.log(f"\n[Page {page_num}/{total_pages}] Processing URL: {url}")
             
             # Extract page ID from URL
@@ -577,7 +589,7 @@ class ScraperThread(QThread):
                 posts = fetch_page_posts(count, min_comments, batch_size=batch_size,
                                          on_batch_complete=process_batch,
                                          resume=self.params.get('resume', False),
-                                         max_hours=self.params.get('max_hours', 0))
+                                         deadline=deadline)
                 
                 self.log(f"  ✓ Completed: {len(posts)} posts processed")
                 
@@ -591,13 +603,25 @@ class ScraperThread(QThread):
     
     def scrape_group_posts(self):
         """Scrape posts from one or more groups"""
+        import time as _time
         urls = self.params['urls']  # List of URLs
         count = self.params['count']
-        
+
+        # ONE shared deadline for the whole run (all groups together)
+        max_hours = self.params.get('max_hours', 0)
+        deadline = _time.time() + max_hours * 3600 if max_hours > 0 else None
+        if deadline:
+            self.log(f"⏱️ Global time limit: {max_hours} h for ALL groups in this run")
+
         total_groups = len(urls)
         all_posts_count = 0
-        
+
         for group_num, url in enumerate(urls, 1):
+            if deadline and _time.time() > deadline:
+                self.log(f"\n⏱️ Global time limit reached - skipping remaining group(s). "
+                         f"The location filler keeps running.")
+                break
+
             self.log(f"\n[Group {group_num}/{total_groups}] Processing URL: {url}")
             
             # Extract group ID from URL
@@ -642,7 +666,7 @@ class ScraperThread(QThread):
                 posts = fetch_group_posts(count, min_comments, batch_size=batch_size,
                                           on_batch_complete=process_batch,
                                           resume=self.params.get('resume', False),
-                                          max_hours=self.params.get('max_hours', 0))
+                                          deadline=deadline)
                 
                 self.log(f"  ✓ Completed: {len(posts)} posts processed")
                 
