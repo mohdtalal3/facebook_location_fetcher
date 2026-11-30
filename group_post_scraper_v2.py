@@ -754,11 +754,10 @@ def fetch_posts(limit=10, min_comments=0, batch_size=10, on_batch_complete=None,
 
         run_log.log(f"Found {posts_found} posts on this page")
 
-        # Persist cursor: saved for resume, cleared when the feed is exhausted
+        # Persist cursor for resume. Kept even when the feed is exhausted,
+        # so a later resume continues from the same spot instead of restarting
         if next_cursor:
             cursor_store.save_cursor("group", gid, next_cursor)
-        else:
-            cursor_store.clear_cursor("group", gid)
 
         # Check if we should continue
         if limit_reached or not next_cursor or (limit > 0 and len(all_posts) >= limit):

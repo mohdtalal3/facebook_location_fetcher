@@ -785,11 +785,10 @@ def fetch_posts(limit=10, min_comments=0, batch_size=10, on_batch_complete=None,
         page_info = page_info or {}
         cursor = page_info.get("end_cursor")
 
-        # Persist cursor: saved for resume, cleared when the feed is exhausted
+        # Persist cursor for resume. Kept even when the feed is exhausted,
+        # so a later resume continues from the same spot instead of restarting
         if cursor:
             cursor_store.save_cursor("page", USER_ID, cursor)
-        else:
-            cursor_store.clear_cursor("page", USER_ID)
 
         if not cursor:
             run_log.log("No more pages. Stopping pagination.")
