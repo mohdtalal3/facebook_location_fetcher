@@ -159,15 +159,16 @@ def merge_author(old_id, new_id, location=None):
     with _lock:
         conn = _get_conn()
         old = conn.execute(
-            "SELECT first_name, last_name, gender, comment_count FROM authors WHERE user_id = ?",
+            "SELECT first_name, last_name, gender, comment_count, last_comment_date FROM authors WHERE user_id = ?",
             (old_id,),
         ).fetchone()
         if not old:
             return
         conn.execute(
             """
-            INSERT INTO authors (user_id, first_name, last_name, gender, location, status, comment_count, updated_at)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+            INSERT INTO authors (user_id, first_name, last_name, gender, location, status,
+                                 last_comment_date, comment_count, updated_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
             ON CONFLICT(user_id) DO UPDATE SET
                 comment_count = comment_count + excluded.comment_count,
                 first_name = COALESCE(authors.first_name, excluded.first_name),
@@ -176,10 +177,11 @@ def merge_author(old_id, new_id, location=None):
                 location   = COALESCE(NULLIF(excluded.location, ''), authors.location),
                 status     = CASE WHEN excluded.location IS NOT NULL AND excluded.location != ''
                                       THEN 'done' ELSE authors.status END,
+                last_comment_date = MAX(authors.last_comment_date, excluded.last_comment_date),
                 updated_at = excluded.updated_at
             """,
             (new_id, old[0], old[1], old[2], location,
-             "done" if location else "pending", old[3],
+             "done" if location else "pending", old[4], old[3],
              datetime.now().isoformat(timespec="seconds")),
         )
         conn.execute("DELETE FROM authors WHERE user_id = ?", (old_id,))
