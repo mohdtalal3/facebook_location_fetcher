@@ -33,6 +33,7 @@ _stop = threading.Event()
 
 
 def _resolve_pfbid_row(pfbid):
+    run_log.set_source("filler", "locations")  # route this worker's logs
     # single attempt - no retries; failures are marked '' and never rechecked
     try:
         res = resolve_pfbid(pfbid)
@@ -51,6 +52,7 @@ def _resolve_pfbid_row(pfbid):
 
 
 def _fill_numeric(uid):
+    run_log.set_source("filler", "locations")  # route this worker's logs
     try:
         res = get_location_about(uid)
         loc = res.get("current_city") or res.get("hometown") or ""
@@ -78,6 +80,7 @@ def fill_pending():
 def start_background(interval=PASS_INTERVAL):
     """Start the daemon filler thread (runs until the process exits)."""
     def loop():
+        run_log.set_source("filler", "locations")
         while not _stop.is_set():
             try:
                 fill_pending()
