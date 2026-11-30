@@ -653,6 +653,12 @@ class ScraperThread(QThread):
                                   resume=self.params.get('resume', False),
                                   deadline=deadline,
                                   group_id=group_id)
+
+                # Announce in the GUI log if this producer stopped on the deadline
+                if deadline and _time.time() > deadline:
+                    self.log(f"⏱️ TIME LIMIT REACHED - scraping stopped "
+                             f"(group {group_id}). The location filler keeps "
+                             f"running; resume later picks up from the saved cursor.")
             except Exception as e:
                 self.log(f"[Group {idx}] ❌ Error: {e}")
             finally:
@@ -703,8 +709,13 @@ class ScraperThread(QThread):
         for t in consumers:
             t.join()
 
-        self.finished_signal.emit(True, f"Finished: {processed['n']} posts processed "
-                                         f"from {total_groups} group(s) in parallel")
+        import time as _time
+        time_up = deadline is not None and _time.time() > deadline
+        self.finished_signal.emit(
+            True,
+            f"Finished: {processed['n']} posts processed from {total_groups} group(s)"
+            + (" - TIME LIMIT REACHED (location filler still running)" if time_up else "")
+        )
 
 
 class FacebookScraperUI(QMainWindow):
