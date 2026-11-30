@@ -64,8 +64,12 @@ MOBILE_UA = (
     "Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 "
     "(KHTML, like Gecko) Version/17.0 Mobile/15E148 Safari/604.1"
 )
-MOBILE_LOCATION_RE = re.compile(r'aria-label="Location,\s*([^"]+)"')
+MOBILE_LOCATION_RE = re.compile(r'aria-label="(?:Location|Current [Cc]ity|Current [Tt]own),\s*([^"]+)"')
+MOBILE_HOMETOWN_RE = re.compile(r'aria-label="Hometown,\s*([^"]+)"')
 MOBILE_HEADER_CITY_RE = re.compile(r'aria-label="([A-Za-z .\'-]+,\s*[A-Z]{2})"')
+
+# stub pages redirect via JS: window.location.replace("...&hpir=1...")
+JS_REDIRECT_RE = re.compile(r'window\.location\.replace\("((?:[^"\\]|\\.)*)"\)')
 
 # numeric id from the mobile redirect URL:
 #   https://m.facebook.com/p/Sue-Nelson-61569914051064/?...
@@ -105,26 +109,43 @@ def mobile_url(user_id: str) -> str:
     return f"https://m.facebook.com/{user_id}"
 
 
+def _mobile_get(url, cookies=None):
+    """GET a mobile page, following the JS redirect that stub pages use
+    (window.location.replace to the same URL with &hpir=1)."""
+    r = requests.get(url, headers={**BROWSER_HEADERS, "User-Agent": MOBILE_UA},
+                     cookies=cookies, proxies=REQUESTS_PROXIES, timeout=30)
+    if len(r.text) < 10000:
+        m = JS_REDIRECT_RE.search(r.text)
+        if m:
+            target = m.group(1).replace("\\/", "/").replace("\\", "")
+            r2 = requests.get(target, headers={**BROWSER_HEADERS, "User-Agent": MOBILE_UA},
+                              cookies=cookies, proxies=REQUESTS_PROXIES, timeout=30)
+            if len(r2.text) > len(r.text):
+                return r2
+    return r
+
+
 def _extract_mobile_fields(html: str) -> dict:
-    """Pull the location from the m.facebook.com profile page."""
+    """Pull the location from a full m.facebook.com profile page."""
+    fields = {}
     m = MOBILE_LOCATION_RE.search(html)
     if m:
-        return {"current_city": re.sub(r"\s+", " ", m.group(1)).strip()}
-    m = MOBILE_HEADER_CITY_RE.search(html)
+        fields["current_city"] = re.sub(r"\s+", " ", m.group(1)).strip()
+    m = MOBILE_HOMETOWN_RE.search(html)
     if m:
-        return {"current_city": m.group(1)}
-    return {}
+        fields["hometown"] = re.sub(r"\s+", " ", m.group(1)).strip()
+    if not fields:
+        m = MOBILE_HEADER_CITY_RE.search(html)
+        if m:
+            fields["current_city"] = m.group(1)
+    return fields
 
 
 def resolve_pfbid(pfbid: str, cookies: dict | None = None) -> dict:
     """Resolve a pfbid author id to its numeric user id + location in ONE
     logged-out request to m.facebook.com: the redirect URL contains the
     numeric id, the page contains the location."""
-    r = _get_with_rate_limit(
-        f"https://m.facebook.com/{pfbid}",
-        headers={**BROWSER_HEADERS, "User-Agent": MOBILE_UA},
-        cookies=cookies,
-    )
+    r = _mobile_get(f"https://m.facebook.com/{pfbid}", cookies=cookies)
     r.raise_for_status()
 
     numeric = None
@@ -165,8 +186,44 @@ def _get_with_rate_limit(url, headers, cookies=None, attempts=2):
     return r
 
 
+def _mobile_get(url, cookies=None):
+    """GET a mobile page, following the JS redirect that stub pages use
+    (window.location.replace to the same URL with &hpir=1).
+
+    Facebook intermittently serves DEGRADED renders (10-50KB stripped
+    pages with no profile content) to datacenter IPs. A full render is
+    250KB+. Degraded pages are retried on a fresh rotating IP - they are
+    a transient server state, not a 'no location' verdict."""
+    MH = {**BROWSER_HEADERS, "User-Agent": MOBILE_UA}
+    r = _get_with_rate_limit(url, headers=MH, cookies=cookies)
+    if len(r.text) < 10000:
+        m = JS_REDIRECT_RE.search(r.text)
+        if m:
+            target = m.group(1).replace("\\/", "/").replace("\\", "")
+            r2 = _get_with_rate_limit(target, headers=MH, cookies=cookies)
+            if len(r2.text) > len(r.text):
+                r = r2
+    # retry degraded renders (fresh IP each time via the rotating gateway)
+    for _ in range(2):
+        if len(r.text) >= 100_000:
+            break
+        r2 = _get_with_rate_limit(url, headers=MH, cookies=cookies)
+        if len(r2.text) < 10000:
+            m = JS_REDIRECT_RE.search(r2.text)
+            if m:
+                target = m.group(1).replace("\\/", "/").replace("\\", "")
+                r2 = _get_with_rate_limit(target, headers=MH, cookies=cookies)
+        if len(r2.text) > len(r.text):
+            r = r2
+        if len(r.text) >= 100_000:
+            break
+    return r
+
+
 def get_location_about(user_id: str, cookies: dict | None = None) -> dict:
-    """Desktop /about lookup — for numeric user ids only."""
+    """Numeric-ID lookup: desktop /about first; if it has nothing, fall back
+    to the mobile profile page (which renders locations desktop doesn't,
+    once its JS redirect stub is followed)."""
     r = _get_with_rate_limit(
         about_url(user_id),
         headers=BROWSER_HEADERS,
@@ -174,9 +231,15 @@ def get_location_about(user_id: str, cookies: dict | None = None) -> dict:
     )
     r.raise_for_status()
     fields = _extract_fields(r.text)
+
+    if not fields:
+        r2 = _mobile_get(mobile_url(user_id), cookies=cookies)
+        r2.raise_for_status()
+        fields = _extract_mobile_fields(r2.text)
+
     if not fields:
         raise ValueError(
-            f"No location fields found for {user_id!r} on desktop /about "
+            f"No location fields found for {user_id!r} "
             f"(profile may be private or have no public location)"
         )
     return {"id": user_id, "status": "ok", **fields}
