@@ -6,6 +6,7 @@ fb_authors.db
 fb_authors.db-shm
 fb_authors.db-wal
 fb_authors.json
+fb_authors.csv
 cursors.json
 logs/
 html_debug/

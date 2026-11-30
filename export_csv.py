@@ -1,0 +1,55 @@
+"""Export numeric-ID authors from fb_authors.db to CSV.
+
+Only authors with real numeric IDs (pfbid-keyed rows are excluded).
+Includes authors with AND without location.
+
+Usage:
+    python3 export_csv.py                -> fb_authors.csv
+    python3 export_csv.py myfile.csv     -> myfile.csv
+"""
+import csv
+import os
+import sqlite3
+import sys
+
+DB_PATH = "fb_authors.db"
+
+
+def main():
+    if not os.path.exists(DB_PATH):
+        print(f"No database found ({DB_PATH}) - run the scraper first.")
+        return
+
+    out_path = "fb_authors.csv"
+    args = [a for a in sys.argv[1:] if not a.startswith("--")]
+    if args:
+        out_path = args[0]
+
+    conn = sqlite3.connect(DB_PATH)
+    conn.row_factory = sqlite3.Row
+
+    rows = conn.execute(
+        "SELECT user_id, first_name, last_name, gender, location, "
+        "comment_count, updated_at FROM authors "
+        "WHERE user_id NOT GLOB 'pfbid*' "
+        "ORDER BY comment_count DESC, user_id"
+    ).fetchall()
+
+    with open(out_path, "w", encoding="utf-8-sig", newline="") as f:
+        w = csv.writer(f)
+        w.writerow(["user_id", "first_name", "last_name", "gender",
+                    "location", "comment_count", "updated_at"])
+        for r in rows:
+            w.writerow([r["user_id"], r["first_name"], r["last_name"],
+                        r["gender"], r["location"] or "",
+                        r["comment_count"], r["updated_at"]])
+
+    located = sum(1 for r in rows if r["location"])
+    print(f"Exported {len(rows):,} numeric-ID authors -> {out_path}")
+    print(f"  with location    : {located:,}")
+    print(f"  without location : {len(rows) - located:,}")
+    print("  sorted by comment count (highest first)")
+
+
+if __name__ == "__main__":
+    main()
