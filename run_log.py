@@ -1,45 +1,49 @@
-"""Per-source run logging.
+"""Per-source run logging (thread-aware).
 
 Each group / page gets its own log file under logs/:
     logs/group_<group_id>.log
     logs/page_<page_id>.log
 
-Every log() line goes to the console AND is appended to the current
-source's file with a timestamp. Call set_source() when processing of a
-new group/page starts.
+The current source is THREAD-LOCAL, so parallel producers/consumers can
+each log to their own group's file. Every log() line goes to the console
+AND is appended to the calling thread's source file with a timestamp.
 """
 import logging
 import os
 import threading
 
-logger = logging.getLogger("fb_scraper")
-logger.setLevel(logging.INFO)
-logger.propagate = False
+_tls = threading.local()
+_loggers = {}
+_loggers_lock = threading.Lock()
 
-if not logger.handlers:
-    _console = logging.StreamHandler()
-    _console.setFormatter(logging.Formatter("%(message)s"))
-    logger.addHandler(_console)
 
-_lock = threading.Lock()
-_file_handler = None
+def _logger_for(path):
+    with _loggers_lock:
+        lg = _loggers.get(path)
+        if lg is None:
+            lg = logging.getLogger(f"fb_scraper.{path}")
+            lg.setLevel(logging.INFO)
+            lg.propagate = False
+            if not lg.handlers:
+                fh = logging.FileHandler(path)
+                fh.setFormatter(
+                    logging.Formatter("%(asctime)s | %(message)s", "%Y-%m-%d %H:%M:%S")
+                )
+                lg.addHandler(fh)
+            _loggers[path] = lg
+        return lg
 
 
 def set_source(kind, key):
-    """Route logging to logs/<kind>_<key>.log from now on."""
-    global _file_handler
-    with _lock:
-        if _file_handler is not None:
-            logger.removeHandler(_file_handler)
-            _file_handler.close()
-        os.makedirs("logs", exist_ok=True)
-        path = os.path.join("logs", f"{kind}_{key}.log")
-        _file_handler = logging.FileHandler(path)
-        _file_handler.setFormatter(
-            logging.Formatter("%(asctime)s | %(message)s", "%Y-%m-%d %H:%M:%S")
-        )
-        logger.addHandler(_file_handler)
+    """Route THIS thread's logging to logs/<kind>_<key>.log."""
+    os.makedirs("logs", exist_ok=True)
+    path = os.path.join("logs", f"{kind}_{key}.log")
+    _tls.path = path
+    _tls.logger = _logger_for(path)
 
 
 def log(msg):
-    logger.info(msg)
+    print(msg)
+    lg = getattr(_tls, "logger", None)
+    if lg is not None:
+        lg.info(msg)

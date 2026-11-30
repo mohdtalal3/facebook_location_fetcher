@@ -602,10 +602,21 @@ class ScraperThread(QThread):
         self.finished_signal.emit(True, f"Successfully scraped {all_posts_count} posts from {total_pages} page(s)")
     
     def scrape_group_posts(self):
-        """Scrape posts from one or more groups"""
+        """Scrape posts from one or more groups IN PARALLEL.
+
+        Each group gets its own producer thread fetching posts; all posts
+        from every group go into one shared queue, and a pool of
+        COMMENT_WORKERS consumers pulls from it (from any group) to fetch
+        comments and save authors.
+        """
         import time as _time
+        import queue as _queue
+        import threading as _threading
+        from author_pipeline import process_single_post_saved, COMMENT_WORKERS
+
         urls = self.params['urls']  # List of URLs
         count = self.params['count']
+        min_comments = self.params.get('min_comments', 0)
 
         # ONE shared deadline for the whole run (all groups together)
         max_hours = self.params.get('max_hours', 0)
@@ -613,70 +624,87 @@ class ScraperThread(QThread):
         if deadline:
             self.log(f"⏱️ Global time limit: {max_hours} h for ALL groups in this run")
 
+        # Shared cookie/dtsg config (same for every group)
+        group_post_scraper_v2.COOKIES = self.cookies or {}
+        comment_scraper.FB_DTSG = self.fb_dtsg or ""
+        group_post_scraper_v2.FB_DTSG = self.fb_dtsg or ""
+
+        q = _queue.Queue()
         total_groups = len(urls)
-        all_posts_count = 0
 
-        for group_num, url in enumerate(urls, 1):
-            if deadline and _time.time() > deadline:
-                self.log(f"\n⏱️ Global time limit reached - skipping remaining group(s). "
-                         f"The location filler keeps running.")
-                break
-
-            self.log(f"\n[Group {group_num}/{total_groups}] Processing URL: {url}")
-            
-            # Extract group ID from URL
-            self.log(f"  Extracting group ID...")
-            group_id = extract_group_id_from_url(url, cookies=self.cookies)
-            
-            if not group_id:
-                self.log(f"  ❌ Could not extract group ID from URL")
-                continue
-            
-            self.log(f"  ✅ Extracted Group ID: {group_id}")
-            run_log.set_source("group", group_id)
-            
+        def producer(url, idx):
+            """One producer per group: fetches posts, pushes them to the queue."""
             try:
-                # Update the GROUP_ID in group_post_scraper_v2
-                group_post_scraper_v2.GROUP_ID = group_id
-                group_post_scraper_v2.HEADERS["referer"] = f"https://www.facebook.com/groups/{group_id}/"
-                
-                # Update cookies and fb_dtsg in group_post_scraper_v2 if provided
-                if self.cookies:
-                    group_post_scraper_v2.COOKIES = self.cookies
-                else:
-                    group_post_scraper_v2.COOKIES = {}
-                
-                if self.fb_dtsg:
-                    group_post_scraper_v2.FB_DTSG = self.fb_dtsg
-                    comment_scraper.FB_DTSG = self.fb_dtsg
-                else:
-                    group_post_scraper_v2.FB_DTSG = ""
-                    comment_scraper.FB_DTSG = ""
-                
-                min_comments = self.params.get('min_comments', 0)
-                batch_size = 10  # Process in batches of 10
+                self.log(f"\n[Group {idx}/{total_groups}] Processing URL: {url}")
+                group_id = extract_group_id_from_url(url, cookies=self.cookies)
+                if not group_id:
+                    self.log(f"[Group {idx}] ❌ Could not extract group ID from URL")
+                    return
 
-                # Define callback to process each batch
-                def process_batch(batch_posts, total_so_far, total_limit):
-                    self.log(f"  Processing batch of {len(batch_posts)} posts ({total_so_far}/{total_limit})...")
-                    process_post_batch(batch_posts, "group_post", cookies=self.cookies)
-                    self.log(f"  ✓ Batch done. Authors in DB so far.")
+                self.log(f"[Group {idx}] ✅ Extracted Group ID: {group_id}")
+                run_log.set_source("group", group_id)
 
-                self.log(f"  Fetching {count} posts from group {group_id} (batch size: {batch_size})...")
-                posts = fetch_group_posts(count, min_comments, batch_size=batch_size,
-                                          on_batch_complete=process_batch,
-                                          resume=self.params.get('resume', False),
-                                          deadline=deadline)
-                
-                self.log(f"  ✓ Completed: {len(posts)} posts processed")
-                
-                all_posts_count += len(posts)
-                
+                def enqueue(batch_posts, total_so_far, total_limit):
+                    for p in batch_posts:
+                        q.put((group_id, p))
+
+                fetch_group_posts(count, min_comments, batch_size=10,
+                                  on_batch_complete=enqueue,
+                                  resume=self.params.get('resume', False),
+                                  deadline=deadline,
+                                  group_id=group_id)
             except Exception as e:
-                self.log(f"  ❌ Error processing group: {e}")
-                continue
-        
-        self.finished_signal.emit(True, f"Successfully scraped {all_posts_count} posts from {total_groups} group(s)")
+                self.log(f"[Group {idx}] ❌ Error: {e}")
+            finally:
+                q.put(None)  # producer finished sentinel
+
+        processed = {"n": 0}
+        lock = _threading.Lock()
+
+        def consumer():
+            """Shared comment worker: processes posts from ANY group."""
+            while True:
+                item = q.get()
+                try:
+                    if item is None:
+                        return
+                    group_id, post = item
+                    run_log.set_source("group", group_id)
+                    process_single_post_saved(post, "group_post", cookies=self.cookies)
+                    with lock:
+                        processed["n"] += 1
+                        if processed["n"] % 10 == 0:
+                            self.log(f"📊 {processed['n']} posts processed across "
+                                     f"{total_groups} group(s)")
+                except Exception as e:
+                    run_log.log(f"❌ Consumer error: {e}")
+                finally:
+                    q.task_done()
+
+        # Start one producer per group + shared consumer pool
+        producers = [
+            _threading.Thread(target=producer, args=(url, i), daemon=True)
+            for i, url in enumerate(urls, 1)
+        ]
+        consumers = [
+            _threading.Thread(target=consumer, daemon=True)
+            for _ in range(COMMENT_WORKERS)
+        ]
+        for t in consumers:
+            t.start()
+        for t in producers:
+            t.start()
+        for t in producers:
+            t.join()
+
+        # All producers done - one sentinel per consumer to shut them down
+        for _ in consumers:
+            q.put(None)
+        for t in consumers:
+            t.join()
+
+        self.finished_signal.emit(True, f"Finished: {processed['n']} posts processed "
+                                         f"from {total_groups} group(s) in parallel")
 
 
 class FacebookScraperUI(QMainWindow):

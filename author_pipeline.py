@@ -118,6 +118,19 @@ def _process_single_post(post, post_type, cookies):
     return counts
 
 
+def process_single_post_saved(post, post_type, cookies=None):
+    """Fetch one post's comments, count authors, save to DB immediately.
+
+    Used by the parallel multi-group consumer pool, where each post is
+    processed independently (no batch aggregation needed since location
+    lookups happen in the background filler).
+    """
+    counts = _process_single_post(post, post_type, cookies)
+    if counts:
+        author_db.upsert_author_counts(counts)
+    return counts
+
+
 def process_post_batch(batch_posts, post_type, cookies=None):
     """Process one batch of posts: fetch comments (COMMENT_WORKERS posts in
     parallel), count authors, save to DB.

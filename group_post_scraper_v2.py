@@ -555,7 +555,7 @@ def extract_post_data(node, group_name=None):
     return post_data
 
 
-def fetch_posts(limit=10, min_comments=0, batch_size=10, on_batch_complete=None, resume=False, max_hours=0, deadline=None):
+def fetch_posts(limit=10, min_comments=0, batch_size=10, on_batch_complete=None, resume=False, max_hours=0, deadline=None, group_id=None):
     """Fetch posts from Facebook group
 
     Args:
@@ -567,21 +567,24 @@ def fetch_posts(limit=10, min_comments=0, batch_size=10, on_batch_complete=None,
         max_hours: Stop scraping after this many hours (0 = unlimited)
         deadline: Absolute epoch stop time shared across all groups in one
                   run; when provided it overrides max_hours
+        group_id: Group to scrape. Defaults to the module-level GROUP_ID;
+                  pass explicitly when running several groups in parallel.
     """
     import cursor_store
     global GROUP_NAME
+    gid = group_id or GROUP_ID
     all_posts = []
     batch_posts = []
     cursor = None
     page_num = 1
 
     if resume:
-        saved = cursor_store.load_cursor("group", GROUP_ID)
+        saved = cursor_store.load_cursor("group", gid)
         if saved:
             cursor = saved
-            print(f"⏩ Resuming group {GROUP_ID} from saved cursor")
+            print(f"⏩ Resuming group {gid} from saved cursor")
         else:
-            print(f"ℹ️ No saved cursor for group {GROUP_ID}, starting from the top")
+            print(f"ℹ️ No saved cursor for group {gid}, starting from the top")
 
     if min_comments > 0:
         print(f"📊 Filtering posts with at least {min_comments} comments")
@@ -619,7 +622,7 @@ def fetch_posts(limit=10, min_comments=0, batch_size=10, on_batch_complete=None,
             #"sortingSetting": "TOP_POSTS",
             "stream_initial_count": 1,
             "useDefaultActor": False,
-            "id": GROUP_ID,
+            "id": gid,
         }
         
         payload = {
@@ -751,9 +754,9 @@ def fetch_posts(limit=10, min_comments=0, batch_size=10, on_batch_complete=None,
 
         # Persist cursor: saved for resume, cleared when the feed is exhausted
         if next_cursor:
-            cursor_store.save_cursor("group", GROUP_ID, next_cursor)
+            cursor_store.save_cursor("group", gid, next_cursor)
         else:
-            cursor_store.clear_cursor("group", GROUP_ID)
+            cursor_store.clear_cursor("group", gid)
 
         # Check if we should continue
         if not next_cursor or len(all_posts) >= limit:
