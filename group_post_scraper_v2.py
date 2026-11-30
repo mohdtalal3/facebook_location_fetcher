@@ -636,15 +636,15 @@ def fetch_posts(limit=10, min_comments=0, batch_size=10, on_batch_complete=None,
         while empty_retry_count < max_empty_retries:
             try:
                 import throttle
-                throttle.wait_if_paused()
+                throttle.wait_if_paused("feed")
                 r = retry_request(GRAPHQL_URL, HEADERS, payload, PROXIES)
-                # Facebook rate limit: pause everything, then retry this page
+                # Facebook rate limit: pause the feed stream, then retry this page
                 if throttle.is_rate_limited(r.text, r.status_code):
-                    throttle.trigger()
-                    throttle.wait_if_paused()
+                    throttle.trigger("feed")
+                    throttle.wait_if_paused("feed")
                     rate_limit_cycles += 1
                     if rate_limit_cycles >= 5:
-                        run_log.log("  🛑 Still rate limited after 5 pauses - stopping this group (resume later)")
+                        run_log.log("  🛑 Feed still rate limited after 5 pauses - stopping this group (resume later)")
                         break
                     continue
                 r.raise_for_status()

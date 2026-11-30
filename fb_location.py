@@ -62,7 +62,7 @@ FIELD_RE_ESCAPED = re.compile(
 #   aria-label="Stow, OH"                 (profile header line)
 MOBILE_UA = (
     "Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 "
-    "(KHTML, like Gecko) Version/17.0 Mobile/15E148 Safari/604.1"
+di    "(KHTML, like Gecko) Version/17.0 Mobile/15E148 Safari/604.1"
 )
 MOBILE_LOCATION_RE = re.compile(r'aria-label="Location,\s*([^"]+)"')
 MOBILE_HEADER_CITY_RE = re.compile(r'aria-label="([A-Za-z .\'-]+,\s*[A-Z]{2})"')
@@ -149,16 +149,16 @@ def resolve_pfbid(pfbid: str, cookies: dict | None = None) -> dict:
 
 
 def _get_with_rate_limit(url, headers, cookies=None, attempts=2):
-    """GET that respects the global rate-limit pause: waits before the
-    request; if the response is a rate-limit reply, triggers the global
-    pause and retries once after it clears."""
+    """GET that respects the location stream's rate-limit pause: waits before
+    the request; if the response is a rate-limit reply, triggers the pause
+    for the location stream and retries once after it clears."""
     import throttle
     for attempt in range(attempts):
-        throttle.wait_if_paused()
+        throttle.wait_if_paused("locations")
         r = requests.get(url, headers=headers, cookies=cookies,
                          proxies=REQUESTS_PROXIES, timeout=30)
         if throttle.is_rate_limited(r.text, r.status_code):
-            throttle.trigger()
+            throttle.trigger("locations")
             if attempt < attempts - 1:
                 continue
         return r

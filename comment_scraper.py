@@ -35,13 +35,13 @@ def retry_request(url, headers, data, proxies, cookies=None, max_retries=5):
     import throttle
 
     for attempt in range(1, max_retries + 1):
-        throttle.wait_if_paused()
+        throttle.wait_if_paused("comments")
         try:
             r = requests.post(url, headers=headers, data=data, proxies=proxies, cookies=cookies, timeout=30)
-            # Facebook rate limit: pause everything, then keep retrying
+            # Facebook rate limit: pause the comment stream, then keep retrying
             if throttle.is_rate_limited(r.text, r.status_code):
-                throttle.trigger()
-                throttle.wait_if_paused()
+                throttle.trigger("comments")
+                throttle.wait_if_paused("comments")
                 continue
             if r.status_code == 200:
                 return r
