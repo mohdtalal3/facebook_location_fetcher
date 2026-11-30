@@ -499,7 +499,7 @@ def fetch_posts(limit=10, min_comments=0, batch_size=10, on_batch_complete=None,
     """Fetch posts from Facebook page
 
     Args:
-        limit: Maximum number of posts to fetch
+        limit: Maximum number of posts to fetch (0 = unlimited, run until the feed ends)
         min_comments: Minimum number of comments required for a post to be included (0 = no filter)
         batch_size: Number of posts to fetch before calling on_batch_complete callback
         on_batch_complete: Optional callback function(batch_posts, total_so_far, limit) called after each batch
@@ -526,7 +526,7 @@ def fetch_posts(limit=10, min_comments=0, batch_size=10, on_batch_complete=None,
     if min_comments > 0:
         print(f"📊 Filtering posts with at least {min_comments} comments")
 
-    if batch_size > 0 and batch_size < limit:
+    if batch_size > 0 and (limit <= 0 or batch_size < limit):
         print(f"📦 Processing in batches of {batch_size} posts")
 
     if deadline is None and max_hours > 0:
@@ -536,7 +536,7 @@ def fetch_posts(limit=10, min_comments=0, batch_size=10, on_batch_complete=None,
         print(f"⏱️ Scraping deadline in {remaining:.1f} h (the location filler "
               f"keeps running after it)")
 
-    while len(all_posts) < limit:
+    while limit <= 0 or len(all_posts) < limit:
         if deadline and time.time() > deadline:
             print(f"⏱️ Time limit of {max_hours} hours reached - stopping scraping. "
                   f"Saved cursor lets you resume later; the location filler "
@@ -768,7 +768,7 @@ def fetch_posts(limit=10, min_comments=0, batch_size=10, on_batch_complete=None,
                 on_batch_complete(batch_posts, len(all_posts), limit)
                 batch_posts = []  # Reset batch
             
-            if len(all_posts) >= limit:
+            if limit > 0 and len(all_posts) >= limit:
                 break
 
         # update cursor - get page_info from timeline_block or find it in cleaned_data

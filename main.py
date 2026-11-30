@@ -286,7 +286,8 @@ def scrape_page_posts():
         return
     
     try:
-        count = int(input("How many posts to fetch? ").strip())
+        raw = input("How many posts to fetch? (0 or blank = unlimited): ").strip()
+        count = int(raw) if raw else 0
     except ValueError:
         print("❌ Invalid number")
         return
@@ -348,7 +349,8 @@ def scrape_group_posts():
         return
     
     try:
-        count = int(input("How many posts to fetch? ").strip())
+        raw = input("How many posts to fetch? (0 or blank = unlimited): ").strip()
+        count = int(raw) if raw else 0
     except ValueError:
         print("❌ Invalid number")
         return
