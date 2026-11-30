@@ -555,7 +555,7 @@ def extract_post_data(node, group_name=None):
     return post_data
 
 
-def fetch_posts(limit=10, min_comments=0, batch_size=10, on_batch_complete=None, resume=False):
+def fetch_posts(limit=10, min_comments=0, batch_size=10, on_batch_complete=None, resume=False, max_hours=0):
     """Fetch posts from Facebook group
 
     Args:
@@ -582,11 +582,22 @@ def fetch_posts(limit=10, min_comments=0, batch_size=10, on_batch_complete=None,
     
     if min_comments > 0:
         print(f"📊 Filtering posts with at least {min_comments} comments")
-    
+
     if batch_size > 0 and batch_size < limit:
         print(f"📦 Processing in batches of {batch_size} posts")
-    
+
+    deadline = time.time() + max_hours * 3600 if max_hours > 0 else None
+    if deadline:
+        print(f"⏱️ Time limit: {max_hours} hours (scraping stops at the deadline; "
+              f"the location filler keeps running)")
+
     while len(all_posts) < limit:
+        if deadline and time.time() > deadline:
+            print(f"⏱️ Time limit of {max_hours} hours reached - stopping scraping. "
+                  f"Saved cursor lets you resume later; the location filler "
+                  f"continues until all pending locations are done.")
+            break
+
         print(f"\nFetching page {page_num}...")
         
         variables = {

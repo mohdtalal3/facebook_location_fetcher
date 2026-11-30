@@ -299,11 +299,16 @@ def scrape_page_posts():
     
     print(f"\nFetching {count} posts from page {page_id} (batches of 10)...")
     resume = input("Resume from last saved position? (y/N): ").strip().lower() == "y"
+    try:
+        max_hours = float(input("Time limit in hours (0 = unlimited): ").strip() or "0")
+    except ValueError:
+        max_hours = 0
     fetch_page_posts(
         count,
         batch_size=10,
         on_batch_complete=lambda batch, total, limit: process_post_batch(batch, "page_post"),
         resume=resume,
+        max_hours=max_hours,
     )
 
     print(f"\n✅ Done! Authors saved to {author_db.DB_PATH}")
@@ -356,11 +361,16 @@ def scrape_group_posts():
     
     print(f"\nFetching {count} posts from group {group_id} (batches of 10)...")
     resume = input("Resume from last saved position? (y/N): ").strip().lower() == "y"
+    try:
+        max_hours = float(input("Time limit in hours (0 = unlimited): ").strip() or "0")
+    except ValueError:
+        max_hours = 0
     fetch_group_posts(
         count,
         batch_size=10,
         on_batch_complete=lambda batch, total, limit: process_post_batch(batch, "group_post"),
         resume=resume,
+        max_hours=max_hours,
     )
 
     print(f"\n✅ Done! Authors saved to {author_db.DB_PATH}")

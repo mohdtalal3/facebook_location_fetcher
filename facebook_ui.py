@@ -576,7 +576,8 @@ class ScraperThread(QThread):
                 self.log(f"  Fetching {count} posts from page {page_id} (batch size: {batch_size})...")
                 posts = fetch_page_posts(count, min_comments, batch_size=batch_size,
                                          on_batch_complete=process_batch,
-                                         resume=self.params.get('resume', False))
+                                         resume=self.params.get('resume', False),
+                                         max_hours=self.params.get('max_hours', 0))
                 
                 self.log(f"  ✓ Completed: {len(posts)} posts processed")
                 
@@ -640,7 +641,8 @@ class ScraperThread(QThread):
                 self.log(f"  Fetching {count} posts from group {group_id} (batch size: {batch_size})...")
                 posts = fetch_group_posts(count, min_comments, batch_size=batch_size,
                                           on_batch_complete=process_batch,
-                                          resume=self.params.get('resume', False))
+                                          resume=self.params.get('resume', False),
+                                          max_hours=self.params.get('max_hours', 0))
                 
                 self.log(f"  ✓ Completed: {len(posts)} posts processed")
                 
@@ -800,6 +802,13 @@ class FacebookScraperUI(QMainWindow):
         self.page_resume = QCheckBox("Resume from last position")
         self.page_resume.setToolTip("Continue from the pagination cursor saved during the last run for this page.")
         comment_layout.addWidget(self.page_resume)
+        comment_layout.addWidget(QLabel("Time limit (hrs, 0 = ∞):"))
+        self.page_max_hours = QSpinBox()
+        self.page_max_hours.setMinimum(0)
+        self.page_max_hours.setMaximum(720)
+        self.page_max_hours.setValue(0)
+        self.page_max_hours.setToolTip("Stop scraping after this many hours (0 = run until post count is reached). The location filler keeps running afterwards.")
+        comment_layout.addWidget(self.page_max_hours)
         comment_layout.addStretch()
         input_layout.addLayout(comment_layout)
         
@@ -862,6 +871,13 @@ class FacebookScraperUI(QMainWindow):
         self.group_resume = QCheckBox("Resume from last position")
         self.group_resume.setToolTip("Continue from the pagination cursor saved during the last run for this group.")
         comment_layout.addWidget(self.group_resume)
+        comment_layout.addWidget(QLabel("Time limit (hrs, 0 = ∞):"))
+        self.group_max_hours = QSpinBox()
+        self.group_max_hours.setMinimum(0)
+        self.group_max_hours.setMaximum(720)
+        self.group_max_hours.setValue(0)
+        self.group_max_hours.setToolTip("Stop scraping after this many hours (0 = run until post count is reached). The location filler keeps running afterwards.")
+        comment_layout.addWidget(self.group_max_hours)
         comment_layout.addStretch()
         input_layout.addLayout(comment_layout)
         
@@ -917,7 +933,8 @@ class FacebookScraperUI(QMainWindow):
         comment_filter_msg = f" with min {min_comments} comments" if min_comments > 0 else ""
         self.log(f"Starting page posts scraper for {len(urls)} page(s) (fetching {count} posts each{comment_filter_msg})...")
         params = {'urls': urls, 'count': count, 'min_comments': min_comments,
-                  'resume': self.page_resume.isChecked()}
+                  'resume': self.page_resume.isChecked(),
+                  'max_hours': self.page_max_hours.value()}
         self.start_scraping("page_posts", params)
     
     def scrape_group_posts(self):
@@ -941,7 +958,8 @@ class FacebookScraperUI(QMainWindow):
         comment_filter_msg = f" with min {min_comments} comments" if min_comments > 0 else ""
         self.log(f"Starting group posts scraper for {len(urls)} group(s) (fetching {count} posts each{comment_filter_msg})...")
         params = {'urls': urls, 'count': count, 'min_comments': min_comments,
-                  'resume': self.group_resume.isChecked()}
+                  'resume': self.group_resume.isChecked(),
+                  'max_hours': self.group_max_hours.value()}
         self.start_scraping("group_posts", params)
     
     def start_scraping(self, scraper_type, params):
