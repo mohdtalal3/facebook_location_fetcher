@@ -24,6 +24,8 @@ def main():
     pfbid_total = q("SELECT COUNT(*) FROM authors WHERE user_id GLOB 'pfbid*'")
     pfbid_pending = q("SELECT COUNT(*) FROM authors WHERE user_id GLOB 'pfbid*' AND location IS NULL")
     pfbid_failed = q("SELECT COUNT(*) FROM authors WHERE user_id GLOB 'pfbid*' AND location = ''")
+    numeric_located = q("SELECT COUNT(*) FROM authors WHERE user_id NOT GLOB 'pfbid*' AND location IS NOT NULL AND location != ''")
+    pfbid_located = q("SELECT COUNT(*) FROM authors WHERE user_id GLOB 'pfbid*' AND location IS NOT NULL AND location != ''")
     posts = q("SELECT COUNT(*) FROM scraped_posts")
     comments = q("SELECT COALESCE(SUM(comment_count), 0) FROM authors")
 
@@ -42,7 +44,9 @@ def main():
     print("-" * 62)
     print("  ID CONVERSION (pfbid -> real numeric ID)")
     print(f"    Converted to numeric     : {total - pfbid_total:>10,}   <- permanent ID, done")
+    print(f"      - with location        : {numeric_located:>10,}   <- converted AND located")
     print(f"    Still pfbid-keyed        : {pfbid_total:>10,}   <- not converted yet, split:")
+    print(f"      - with location        : {pfbid_located:>10,}   <- located but key still pfbid")
     print(f"      - waiting (never tried): {pfbid_pending:>10,}   <- filler will convert these")
     print(f"      - tried, failed        : {pfbid_failed:>10,}   <- login wall; reset to retry (see below)")
     print("=" * 62)
