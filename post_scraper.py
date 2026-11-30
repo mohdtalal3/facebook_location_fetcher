@@ -630,6 +630,15 @@ def fetch_posts(limit=10, min_comments=0, batch_size=10, on_batch_complete=None,
                     time.sleep(2)  # Wait before retry
                 else:
                     run_log.log(f"  ❌ Empty response after {max_empty_retries} attempts, skipping page")
+                    # Save the raw response for diagnosis
+                    try:
+                        os.makedirs("logs/raw_debug", exist_ok=True)
+                        fname = f"logs/raw_debug/page_{USER_ID}_pg{page_num}_{empty_retry_count}.json"
+                        with open(fname, "w", encoding="utf-8") as f:
+                            f.write(r.text)
+                        run_log.log(f"  🔍 Raw response saved: {fname} ({len(r.text)} bytes)")
+                    except Exception as e:
+                        run_log.log(f"  ⚠️ Could not save raw response: {e}")
         
         # # Save cleaned data for verification
         with open(f"cleaned_page_{page_num}.json", "w", encoding="utf-8") as f:
