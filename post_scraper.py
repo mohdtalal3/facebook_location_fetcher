@@ -611,10 +611,22 @@ def fetch_posts(limit=10, min_comments=0, batch_size=10, on_batch_complete=None,
         # Retry loop for empty response handling
         max_empty_retries = 3
         empty_retry_count = 0
+        rate_limit_cycles = 0
         cleaned_data = []
-        
+
         while empty_retry_count < max_empty_retries:
+            import throttle
+            throttle.wait_if_paused()
             r = retry_request(GRAPHQL_URL, BASE_HEADERS, payload, PROXIES)
+            # Facebook rate limit: pause everything, then retry this page
+            if throttle.is_rate_limited(r.text, r.status_code):
+                throttle.trigger()
+                throttle.wait_if_paused()
+                rate_limit_cycles += 1
+                if rate_limit_cycles >= 5:
+                    run_log.log("  🛑 Still rate limited after 5 pauses - stopping this page (resume later)")
+                    break
+                continue
             # with open("response.txt", "w", encoding="utf-8") as f:
             #     f.write(r.text)
             run_log.log("Status code:", r.status_code)

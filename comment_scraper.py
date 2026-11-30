@@ -32,10 +32,17 @@ def retry_request(url, headers, data, proxies, cookies=None, max_retries=5):
     """Make a POST request with retry logic"""
     global PROXIES
     from proxy_utils import refresh_proxy, is_proxy_infra_error, is_ip_blocked
+    import throttle
 
     for attempt in range(1, max_retries + 1):
+        throttle.wait_if_paused()
         try:
             r = requests.post(url, headers=headers, data=data, proxies=proxies, cookies=cookies, timeout=30)
+            # Facebook rate limit: pause everything, then keep retrying
+            if throttle.is_rate_limited(r.text, r.status_code):
+                throttle.trigger()
+                throttle.wait_if_paused()
+                continue
             if r.status_code == 200:
                 return r
             if is_proxy_infra_error(status_code=r.status_code):

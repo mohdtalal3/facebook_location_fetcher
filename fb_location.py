@@ -120,12 +120,10 @@ def resolve_pfbid(pfbid: str, cookies: dict | None = None) -> dict:
     """Resolve a pfbid author id to its numeric user id + location in ONE
     logged-out request to m.facebook.com: the redirect URL contains the
     numeric id, the page contains the location."""
-    r = requests.get(
+    r = _get_with_rate_limit(
         f"https://m.facebook.com/{pfbid}",
         headers={**BROWSER_HEADERS, "User-Agent": MOBILE_UA},
         cookies=cookies,
-        proxies=REQUESTS_PROXIES,
-        timeout=30,
     )
     r.raise_for_status()
 
@@ -150,14 +148,29 @@ def resolve_pfbid(pfbid: str, cookies: dict | None = None) -> dict:
     return {"id": numeric or pfbid, "status": "ok", **fields}
 
 
+def _get_with_rate_limit(url, headers, cookies=None, attempts=2):
+    """GET that respects the global rate-limit pause: waits before the
+    request; if the response is a rate-limit reply, triggers the global
+    pause and retries once after it clears."""
+    import throttle
+    for attempt in range(attempts):
+        throttle.wait_if_paused()
+        r = requests.get(url, headers=headers, cookies=cookies,
+                         proxies=REQUESTS_PROXIES, timeout=30)
+        if throttle.is_rate_limited(r.text, r.status_code):
+            throttle.trigger()
+            if attempt < attempts - 1:
+                continue
+        return r
+    return r
+
+
 def get_location_about(user_id: str, cookies: dict | None = None) -> dict:
     """Desktop /about lookup — for numeric user ids only."""
-    r = requests.get(
+    r = _get_with_rate_limit(
         about_url(user_id),
         headers=BROWSER_HEADERS,
         cookies=cookies,
-        proxies=REQUESTS_PROXIES,
-        timeout=30,
     )
     r.raise_for_status()
     fields = _extract_fields(r.text)
