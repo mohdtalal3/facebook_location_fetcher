@@ -52,7 +52,15 @@ def set_source(kind, key):
 
 
 def log(msg):
-    print(msg)
+    """Write to the calling thread's log file ONLY (no console output).
+
+    Threads that never called set_source() fall back to logs/unrouted.log
+    so nothing is lost."""
     lg = getattr(_tls, "logger", None)
-    if lg is not None:
-        lg.info(msg)
+    if lg is None:
+        os.makedirs("logs", exist_ok=True)
+        fallback = os.path.join("logs", "unrouted.log")
+        _tls.path = fallback
+        lg = _logger_for(fallback)
+        _tls.logger = lg
+    lg.info(msg)

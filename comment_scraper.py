@@ -4,6 +4,7 @@ import time
 import os
 import base64
 from dotenv import load_dotenv
+import run_log
 
 # Load environment variables from .env file
 load_dotenv()
@@ -24,7 +25,7 @@ _proxy_url = os.getenv('ROTATING_PROXY', '').strip() or os.getenv('PROXY', '').s
 PROXIES = {'http': _proxy_url, 'https': _proxy_url} if _proxy_url else None
 
 if PROXIES:
-    print(f"Using proxy: {_proxy_url}")
+    run_log.log(f"Using proxy: {_proxy_url}")
 
 # ========= RETRY HELPER =========
 def retry_request(url, headers, data, proxies, cookies=None, max_retries=5):
@@ -38,38 +39,38 @@ def retry_request(url, headers, data, proxies, cookies=None, max_retries=5):
             if r.status_code == 200:
                 return r
             if is_proxy_infra_error(status_code=r.status_code):
-                print(f"  🚫 Attempt {attempt}/{max_retries}: Proxy error (HTTP {r.status_code})")
+                run_log.log(f"  🚫 Attempt {attempt}/{max_retries}: Proxy error (HTTP {r.status_code})")
                 new_p = refresh_proxy(proxies)
                 if new_p:
                     proxies = new_p
                     PROXIES = new_p
             elif is_ip_blocked(status_code=r.status_code, response_text=r.text):
-                print(f"  🛑 Attempt {attempt}/{max_retries}: Facebook blocked this IP (HTTP {r.status_code})")
+                run_log.log(f"  🛑 Attempt {attempt}/{max_retries}: Facebook blocked this IP (HTTP {r.status_code})")
                 new_p = refresh_proxy(proxies)
                 if new_p:
                     proxies = new_p
                     PROXIES = new_p
             else:
-                print(f"  ⚠️ Attempt {attempt}/{max_retries}: Status {r.status_code}")
+                run_log.log(f"  ⚠️ Attempt {attempt}/{max_retries}: Status {r.status_code}")
         except requests.exceptions.ProxyError as e:
-            print(f"  🚫 Attempt {attempt}/{max_retries}: Proxy unreachable")
+            run_log.log(f"  🚫 Attempt {attempt}/{max_retries}: Proxy unreachable")
             new_p = refresh_proxy(proxies)
             if new_p:
                 proxies = new_p
                 PROXIES = new_p
         except Exception as e:
             if is_proxy_infra_error(exc=e):
-                print(f"  🚫 Attempt {attempt}/{max_retries}: Proxy connection error")
+                run_log.log(f"  🚫 Attempt {attempt}/{max_retries}: Proxy connection error")
                 new_p = refresh_proxy(proxies)
                 if new_p:
                     proxies = new_p
                     PROXIES = new_p
             else:
-                print(f"  ⚠️ Attempt {attempt}/{max_retries}: {str(e)}")
+                run_log.log(f"  ⚠️ Attempt {attempt}/{max_retries}: {str(e)}")
 
         if attempt < max_retries:
             wait_time = attempt * 2
-            print(f"  ⏳ Retrying in {wait_time} seconds...")
+            run_log.log(f"  ⏳ Retrying in {wait_time} seconds...")
             time.sleep(wait_time)
 
     raise Exception(f"Failed after {max_retries} attempts")
@@ -362,7 +363,7 @@ def fetch_comments(story_id, cookies=None):
         response_count += 1
         # with open(f"response_{response_count}.json", "w", encoding="utf-8") as f:
         #     json.dump(j, f, ensure_ascii=False, indent=2)
-        # print(f"💾 Saved response_{response_count}.json")
+        # run_log.log(f"💾 Saved response_{response_count}.json")
 
         if feedback_id is None:
             node_v2 = j.get("data", {}).get("node_v2") or {}
@@ -377,7 +378,7 @@ def fetch_comments(story_id, cookies=None):
                 )
                 if post_info is None:
                     post_info = extract_post_info(node_v2)
-                    print(f"📎 Extracted post info: {post_info}")
+                    run_log.log(f"📎 Extracted post info: {post_info}")
 
             comments_block = parse_dialog_comments(j)
         else:
@@ -453,11 +454,11 @@ if __name__ == "__main__":
     }
 
     for c in comments:
-        # print(f"\n🗨️ {c['author']}: {c['text']}")
+        # run_log.log(f"\n🗨️ {c['author']}: {c['text']}")
         c["replies"] = fetch_replies(c)
 
         # for r in c["replies"]:
-        #     print(f"   ↳ {r['author']}: {r['text']}")
+        #     run_log.log(f"   ↳ {r['author']}: {r['text']}")
 
         output["comments"].append(c)
 
@@ -472,5 +473,5 @@ if __name__ == "__main__":
     with open(output_file, "w", encoding="utf-8") as f:
         json.dump(output, f, ensure_ascii=False, indent=2)
 
-    print(f"💬 Saved to {output_file}")
+    run_log.log(f"💬 Saved to {output_file}")
 

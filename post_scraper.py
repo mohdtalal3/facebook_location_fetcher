@@ -4,6 +4,7 @@ import time
 import os
 import uuid
 from dotenv import load_dotenv
+import run_log
 
 # Load environment variables from .env file
 load_dotenv()
@@ -27,38 +28,38 @@ def retry_request(url, headers, data, proxies, max_retries=5):
             if r.status_code == 200:
                 return r
             if is_proxy_infra_error(status_code=r.status_code):
-                print(f"  🚫 Attempt {attempt}/{max_retries}: Proxy auth failed (HTTP {r.status_code}) — rotating static proxy...")
+                run_log.log(f"  🚫 Attempt {attempt}/{max_retries}: Proxy auth failed (HTTP {r.status_code}) — rotating static proxy...")
                 new_p = rotate_static_proxy()
                 if new_p:
                     proxies = new_p
                     PROXIES = new_p
             elif is_ip_blocked(status_code=r.status_code, response_text=r.text):
-                print(f"  🛽 Attempt {attempt}/{max_retries}: Facebook blocked this IP (HTTP {r.status_code}) — rotating static proxy...")
+                run_log.log(f"  🛽 Attempt {attempt}/{max_retries}: Facebook blocked this IP (HTTP {r.status_code}) — rotating static proxy...")
                 new_p = rotate_static_proxy()
                 if new_p:
                     proxies = new_p
                     PROXIES = new_p
             else:
-                print(f"  ⚠️ Attempt {attempt}/{max_retries}: Status {r.status_code}")
+                run_log.log(f"  ⚠️ Attempt {attempt}/{max_retries}: Status {r.status_code}")
         except requests.exceptions.ProxyError as e:
-            print(f"  🚫 Attempt {attempt}/{max_retries}: Proxy unreachable — rotating static proxy...")
+            run_log.log(f"  🚫 Attempt {attempt}/{max_retries}: Proxy unreachable — rotating static proxy...")
             new_p = rotate_static_proxy()
             if new_p:
                 proxies = new_p
                 PROXIES = new_p
         except Exception as e:
             if is_proxy_infra_error(exc=e):
-                print(f"  🚫 Attempt {attempt}/{max_retries}: Proxy connection error — rotating static proxy...")
+                run_log.log(f"  🚫 Attempt {attempt}/{max_retries}: Proxy connection error — rotating static proxy...")
                 new_p = rotate_static_proxy()
                 if new_p:
                     proxies = new_p
                     PROXIES = new_p
             else:
-                print(f"  ⚠️ Attempt {attempt}/{max_retries}: {str(e)}")
+                run_log.log(f"  ⚠️ Attempt {attempt}/{max_retries}: {str(e)}")
 
         if attempt < max_retries:
             wait_time = attempt * 2
-            print(f"  ⏳ Retrying in {wait_time} seconds...")
+            run_log.log(f"  ⏳ Retrying in {wait_time} seconds...")
             time.sleep(wait_time)
 
     raise Exception(f"Failed after {max_retries} attempts")
@@ -93,11 +94,11 @@ def download_image(url, post_id, image_index=1, save_dir="page_post"):
         with open(filepath, 'wb') as f:
             f.write(response.content)
         
-        print(f"  📥 Downloaded image: {filename}")
+        run_log.log(f"  📥 Downloaded image: {filename}")
         return filename
     
     except Exception as e:
-        print(f"  ❌ Failed to download image: {str(e)}")
+        run_log.log(f"  ❌ Failed to download image: {str(e)}")
         return None
 
 
@@ -106,7 +107,7 @@ def fetch_remaining_images(last_media_id, post_id, current_image_count, save_dir
     if not last_media_id or not post_id:
         return []
     
-    print(f"  🔄 Fetching remaining images after image #{current_image_count}...")
+    run_log.log(f"  🔄 Fetching remaining images after image #{current_image_count}...")
     
     DOC_ID_PHOTO = "26168653472729001"  # CometPhotoRootContentQuery
     HEADERS_PHOTO = {
@@ -190,11 +191,11 @@ def fetch_remaining_images(last_media_id, post_id, current_image_count, save_dir
                 break  # No more images
                 
         except Exception as e:
-            print(f"  ⚠️ Error fetching next image: {e}")
+            run_log.log(f"  ⚠️ Error fetching next image: {e}")
             break
     
     if remaining_photos:
-        print(f"  ✅ Fetched {len(remaining_photos)} additional images")
+        run_log.log(f"  ✅ Fetched {len(remaining_photos)} additional images")
     
     return remaining_photos
 
@@ -292,7 +293,7 @@ FB_DTSG = ""
 DOWNLOAD_IMAGES = False
 
 if PROXY:
-    print(f"Using proxy: {PROXY}")
+    run_log.log(f"Using proxy: {PROXY}")
 
 
 def extract_page_name(node):
@@ -519,26 +520,26 @@ def fetch_posts(limit=10, min_comments=0, batch_size=10, on_batch_complete=None,
         saved = cursor_store.load_cursor("page", USER_ID)
         if saved:
             cursor = saved
-            print(f"⏩ Resuming page {USER_ID} from saved cursor")
+            run_log.log(f"⏩ Resuming page {USER_ID} from saved cursor")
         else:
-            print(f"ℹ️ No saved cursor for page {USER_ID}, starting from the top")
+            run_log.log(f"ℹ️ No saved cursor for page {USER_ID}, starting from the top")
 
     if min_comments > 0:
-        print(f"📊 Filtering posts with at least {min_comments} comments")
+        run_log.log(f"📊 Filtering posts with at least {min_comments} comments")
 
     if batch_size > 0 and (limit <= 0 or batch_size < limit):
-        print(f"📦 Processing in batches of {batch_size} posts")
+        run_log.log(f"📦 Processing in batches of {batch_size} posts")
 
     if deadline is None and max_hours > 0:
         deadline = time.time() + max_hours * 3600
     if deadline:
         remaining = (deadline - time.time()) / 3600
-        print(f"⏱️ Scraping deadline in {remaining:.1f} h (the location filler "
+        run_log.log(f"⏱️ Scraping deadline in {remaining:.1f} h (the location filler "
               f"keeps running after it)")
 
     while limit <= 0 or len(all_posts) < limit:
         if deadline and time.time() > deadline:
-            print(f"⏱️ Time limit of {max_hours} hours reached - stopping scraping. "
+            run_log.log(f"⏱️ Time limit of {max_hours} hours reached - stopping scraping. "
                   f"Saved cursor lets you resume later; the location filler "
                   f"continues until all pending locations are done.")
             break
@@ -616,7 +617,7 @@ def fetch_posts(limit=10, min_comments=0, batch_size=10, on_batch_complete=None,
             r = retry_request(GRAPHQL_URL, BASE_HEADERS, payload, PROXIES)
             # with open("response.txt", "w", encoding="utf-8") as f:
             #     f.write(r.text)
-            print("Status code:", r.status_code)
+            run_log.log("Status code:", r.status_code)
             cleaned_data = parse_fb_response(r.text)
             
             if cleaned_data and len(cleaned_data) > 0:
@@ -625,19 +626,19 @@ def fetch_posts(limit=10, min_comments=0, batch_size=10, on_batch_complete=None,
             else:
                 empty_retry_count += 1
                 if empty_retry_count < max_empty_retries:
-                    print(f"  ⚠️ Empty response, retrying ({empty_retry_count}/{max_empty_retries})...")
+                    run_log.log(f"  ⚠️ Empty response, retrying ({empty_retry_count}/{max_empty_retries})...")
                     time.sleep(2)  # Wait before retry
                 else:
-                    print(f"  ❌ Empty response after {max_empty_retries} attempts, skipping page")
+                    run_log.log(f"  ❌ Empty response after {max_empty_retries} attempts, skipping page")
         
         # # Save cleaned data for verification
         with open(f"cleaned_page_{page_num}.json", "w", encoding="utf-8") as f:
             json.dump(cleaned_data, f, ensure_ascii=False, indent=2)
-        print(f"Saved cleaned_page_{page_num}.json")
+        run_log.log(f"Saved cleaned_page_{page_num}.json")
         
         # If still empty after retries, stop pagination (can't get next cursor from empty response)
         if not cleaned_data or len(cleaned_data) == 0:
-            print("  ❌ No data received after retries, stopping pagination")
+            run_log.log("  ❌ No data received after retries, stopping pagination")
             break
         
         # Collect all Story nodes from the response
@@ -676,26 +677,26 @@ def fetch_posts(limit=10, min_comments=0, batch_size=10, on_batch_complete=None,
                     if edge_node.get('__typename') == 'Story':
                         story_nodes.append(edge_node)
         
-        print(f"Found {len(story_nodes)} posts in page {page_num}")
+        run_log.log(f"Found {len(story_nodes)} posts in page {page_num}")
         
         # Process all collected Story nodes
         for node in story_nodes:
             # Skip reels and video posts
             if is_reel_or_video_post(node):
-                print(f"  ⏭️  Skipping reel/video post")
+                run_log.log(f"  ⏭️  Skipping reel/video post")
                 continue
             
             # Check comment count threshold
             comment_count = extract_comment_count(node)
             if min_comments > 0 and comment_count < min_comments:
-                print(f"  ⏭️  Skipping post with only {comment_count} comments (need {min_comments}+)")
+                run_log.log(f"  ⏭️  Skipping post with only {comment_count} comments (need {min_comments}+)")
                 continue
             
             # Extract page name from first post if not set
             if not PAGE_NAME:
                 PAGE_NAME = extract_page_name(node)
                 if PAGE_NAME:
-                    print(f"📂 Page name: {PAGE_NAME}")
+                    run_log.log(f"📂 Page name: {PAGE_NAME}")
             
             post_id = node.get("post_id")
             if not post_id:
@@ -706,7 +707,7 @@ def fetch_posts(limit=10, min_comments=0, batch_size=10, on_batch_complete=None,
             if temp_page_name:
                 temp_name_folder = "".join(c for c in temp_page_name if c.isalnum() or c in (' ', '-', '_')).strip() or "Unknown"
                 if post_already_exists(post_id, "page_post", temp_name_folder):
-                    print(f"  ⏭️  Skipping already scraped post: {post_id}")
+                    run_log.log(f"  ⏭️  Skipping already scraped post: {post_id}")
                     continue
                 
             feedback_id = node.get("feedback", {}).get("id")
@@ -757,14 +758,14 @@ def fetch_posts(limit=10, min_comments=0, batch_size=10, on_batch_complete=None,
             post_file = os.path.join(post_dir, f"{post_id}.json")
             with open(post_file, "w", encoding="utf-8") as f:
                 json.dump(post, f, ensure_ascii=False, indent=2)
-            print(f"✓ Saved to {post_file}")
+            run_log.log(f"✓ Saved to {post_file}")
 
             batch_posts.append(post)
             all_posts.append(post)
             
             # Check if we should process this batch
             if batch_size > 0 and len(batch_posts) >= batch_size and on_batch_complete:
-                print(f"\n📦 Batch complete: {len(batch_posts)} posts. Total: {len(all_posts)}/{limit}")
+                run_log.log(f"\n📦 Batch complete: {len(batch_posts)} posts. Total: {len(all_posts)}/{limit}")
                 on_batch_complete(batch_posts, len(all_posts), limit)
                 batch_posts = []  # Reset batch
             
@@ -791,7 +792,7 @@ def fetch_posts(limit=10, min_comments=0, batch_size=10, on_batch_complete=None,
             cursor_store.clear_cursor("page", USER_ID)
 
         if not cursor:
-            print("No more pages. Stopping pagination.")
+            run_log.log("No more pages. Stopping pagination.")
             break
 
 
@@ -800,7 +801,7 @@ def fetch_posts(limit=10, min_comments=0, batch_size=10, on_batch_complete=None,
     
     # Process any remaining posts in the final batch
     if batch_posts and on_batch_complete:
-        print(f"\n📦 Final batch: {len(batch_posts)} posts. Total: {len(all_posts)}/{limit}")
+        run_log.log(f"\n📦 Final batch: {len(batch_posts)} posts. Total: {len(all_posts)}/{limit}")
         on_batch_complete(batch_posts, len(all_posts), limit)
 
     return all_posts
@@ -814,4 +815,4 @@ if __name__ == "__main__":
     with open("posts.json", "w", encoding="utf-8") as f:
         json.dump(posts, f, ensure_ascii=False, indent=2)
 
-    print(f"Saved {len(posts)} posts to posts.json")
+    run_log.log(f"Saved {len(posts)} posts to posts.json")
