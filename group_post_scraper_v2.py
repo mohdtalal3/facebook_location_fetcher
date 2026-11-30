@@ -544,15 +544,6 @@ def extract_post_data(node, group_name=None):
         'videos': extract_media(node, post_id, media_save_dir)['videos'] if DOWNLOAD_IMAGES else []
     }
     
-    # Save individual post to folder structure: group_post/{group_name}/{post_id}/{post_id}.json
-    post_dir = os.path.join("group_post", name_folder, str(post_id))
-    os.makedirs(post_dir, exist_ok=True)
-    
-    post_file = os.path.join(post_dir, f"{post_id}.json")
-    # with open(post_file, "w", encoding="utf-8") as f:
-    #     json.dump(post_data, f, ensure_ascii=False, indent=2)
-    # run_log.log(f"✓ Saved to {post_file}")
-    
     return post_data
 
 
