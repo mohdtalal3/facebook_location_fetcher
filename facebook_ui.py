@@ -630,54 +630,79 @@ class ScraperThread(QThread):
         comment_scraper.FB_DTSG = self.fb_dtsg or ""
         group_post_scraper_v2.FB_DTSG = self.fb_dtsg or ""
 
-        # Global cap on concurrent comment requests across ALL groups
+        # Global cap on concurrent comment requests across ALL sources
         comment_slots = _threading.BoundedSemaphore(COMMENT_WORKERS)
-        total_groups = len(urls)
+        total_sources = len(urls)
         processed = {"n": 0}
         lock = _threading.Lock()
 
-        def process_post(gid, post):
-            run_log.set_source("group", gid)
+        def process_post(source_id, post, post_type):
+            run_log.set_source(post_type, source_id)
             with comment_slots:
-                process_single_post_saved(post, "group_post", cookies=self.cookies)
+                process_single_post_saved(post, post_type, cookies=self.cookies)
             with lock:
                 processed["n"] += 1
 
         def producer(url, idx):
-            """One thread per group: fetch 10 posts -> comments -> fetch -> ..."""
+            """One thread per source: fetch 10 posts -> comments -> fetch -> ...
+
+            Accepts BOTH group URLs (/groups/...) and page/profile URLs."""
             try:
-                self.log(f"\n[Group {idx}/{total_groups}] Processing URL: {url}")
-                group_id = extract_group_id_from_url(url, cookies=self.cookies)
-                if not group_id:
-                    self.log(f"[Group {idx}] ❌ Could not extract group ID from URL")
-                    return
+                self.log(f"\n[Source {idx}/{total_sources}] Processing URL: {url}")
 
-                self.log(f"[Group {idx}] ✅ Extracted Group ID: {group_id}")
-                run_log.set_source("group", group_id)
+                if "/groups/" in url or "group" in url.lower():
+                    source_id = extract_group_id_from_url(url, cookies=self.cookies)
+                    if not source_id:
+                        self.log(f"[Source {idx}] ❌ Could not extract group ID from URL")
+                        return
+                    post_type = "group_post"
+                    self.log(f"[Source {idx}] ✅ Group ID: {source_id}")
+                    run_log.set_source("group", source_id)
+                    group_post_scraper_v2.HEADERS["referer"] = f"https://www.facebook.com/groups/{source_id}/"
 
-                def process_batch(batch_posts, total_so_far, total_limit):
-                    # BLOCKING: scrape this batch's comments before the
-                    # producer fetches more posts
-                    self.log(f"[Group {idx}] 📦 Batch of {len(batch_posts)} posts -> scraping comments...")
-                    with ThreadPoolExecutor(max_workers=COMMENT_WORKERS) as pool:
-                        list(pool.map(lambda p: process_post(group_id, p), batch_posts))
-                    self.log(f"[Group {idx}] ✓ Batch done ({total_so_far}/{total_limit}) - back to fetching posts")
+                    def process_batch(batch_posts, total_so_far, total_limit):
+                        # BLOCKING: scrape this batch's comments before the
+                        # producer fetches more posts
+                        self.log(f"[Source {idx}] 📦 Batch of {len(batch_posts)} posts -> scraping comments...")
+                        with ThreadPoolExecutor(max_workers=COMMENT_WORKERS) as pool:
+                            list(pool.map(lambda p: process_post(source_id, p, post_type), batch_posts))
+                        self.log(f"[Source {idx}] ✓ Batch done ({total_so_far}/{total_limit}) - back to fetching posts")
 
-                fetch_group_posts(count, min_comments, batch_size=10,
-                                  on_batch_complete=process_batch,
-                                  resume=self.params.get('resume', False),
-                                  deadline=deadline,
-                                  group_id=group_id)
+                    fetch_group_posts(count, min_comments, batch_size=10,
+                                      on_batch_complete=process_batch,
+                                      resume=self.params.get('resume', False),
+                                      deadline=deadline,
+                                      group_id=source_id)
+                else:
+                    source_id = extract_user_id_from_url(url, cookies=self.cookies)
+                    if not source_id:
+                        self.log(f"[Source {idx}] ❌ Could not extract page ID from URL")
+                        return
+                    post_type = "page_post"
+                    self.log(f"[Source {idx}] ✅ Page ID: {source_id}")
+                    run_log.set_source("page", source_id)
+
+                    def process_batch(batch_posts, total_so_far, total_limit):
+                        self.log(f"[Source {idx}] 📦 Batch of {len(batch_posts)} posts -> scraping comments...")
+                        with ThreadPoolExecutor(max_workers=COMMENT_WORKERS) as pool:
+                            list(pool.map(lambda p: process_post(source_id, p, post_type), batch_posts))
+                        self.log(f"[Source {idx}] ✓ Batch done ({total_so_far}/{total_limit}) - back to fetching posts")
+
+                    fetch_page_posts(count, min_comments, batch_size=10,
+                                     on_batch_complete=process_batch,
+                                     resume=self.params.get('resume', False),
+                                     deadline=deadline,
+                                     user_id=source_id)
 
                 # Announce in the GUI log if this producer stopped on the deadline
                 if deadline and _time.time() > deadline:
                     self.log(f"⏱️ TIME LIMIT REACHED - scraping stopped "
-                             f"(group {group_id}). The location filler keeps "
+                             f"(source {source_id}). The location filler keeps "
                              f"running; resume later picks up from the saved cursor.")
             except Exception as e:
-                self.log(f"[Group {idx}] ❌ Error: {e}")
+                self.log(f"[Source {idx}] ❌ Error: {e}")
 
-        # One producer thread per group (they run in parallel with each other)
+        # One producer thread per source (they run in parallel with each other)
         producers = [
             _threading.Thread(target=producer, args=(url, i), daemon=True)
             for i, url in enumerate(urls, 1)
@@ -690,7 +715,7 @@ class ScraperThread(QThread):
         time_up = deadline is not None and _time.time() > deadline
         self.finished_signal.emit(
             True,
-            f"Finished: {processed['n']} posts processed from {total_groups} group(s)"
+            f"Finished: {processed['n']} posts processed from {total_sources} source(s)"
             + (" - TIME LIMIT REACHED (location filler still running)" if time_up else "")
         )
 
@@ -882,9 +907,9 @@ class FacebookScraperUI(QMainWindow):
         input_group.setLayout(input_layout)
         
         # URL input (textarea for multiple URLs)
-        input_layout.addWidget(QLabel("Group URLs (one per line):"))
+        input_layout.addWidget(QLabel("Group & Page URLs (one per line, both work):"))
         self.group_urls = QTextEdit()
-        self.group_urls.setPlaceholderText("https://web.facebook.com/groups/668881464321714/\nhttps://www.facebook.com/groups/...\n(one URL per line)")
+        self.group_urls.setPlaceholderText("https://www.facebook.com/groups/668881464321714/\nhttps://www.facebook.com/groups/...\nhttps://www.facebook.com/ALDI.USA   <- page URLs work too\n(one URL per line)")
         self.group_urls.setMaximumHeight(100)
         input_layout.addWidget(self.group_urls)
         

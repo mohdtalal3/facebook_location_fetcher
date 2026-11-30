@@ -496,7 +496,7 @@ def post_already_exists(post_id, base_folder, name_folder):
     return os.path.exists(post_file)
 
 
-def fetch_posts(limit=10, min_comments=0, batch_size=10, on_batch_complete=None, resume=False, max_hours=0, deadline=None):
+def fetch_posts(limit=10, min_comments=0, batch_size=10, on_batch_complete=None, resume=False, max_hours=0, deadline=None, user_id=None):
     """Fetch posts from Facebook page
 
     Args:
@@ -508,21 +508,24 @@ def fetch_posts(limit=10, min_comments=0, batch_size=10, on_batch_complete=None,
         max_hours: Stop scraping after this many hours (0 = unlimited)
         deadline: Absolute epoch stop time shared across all pages in one
                   run; when provided it overrides max_hours
+        user_id: Page to scrape. Defaults to the module-level USER_ID;
+                 pass explicitly when running several pages in parallel.
     """
     import cursor_store
     global PAGE_NAME
+    uid = user_id or USER_ID
     all_posts = []
     batch_posts = []
     cursor = None
     page_num = 1  # Track page number for saving cleaned data
 
     if resume:
-        saved = cursor_store.load_cursor("page", USER_ID)
+        saved = cursor_store.load_cursor("page", uid)
         if saved:
             cursor = saved
-            run_log.log(f"⏩ Resuming page {USER_ID} from saved cursor")
+            run_log.log(f"⏩ Resuming page {uid} from saved cursor")
         else:
-            run_log.log(f"ℹ️ No saved cursor for page {USER_ID}, starting from the top")
+            run_log.log(f"ℹ️ No saved cursor for page {uid}, starting from the top")
 
     if min_comments > 0:
         run_log.log(f"📊 Filtering posts with at least {min_comments} comments")
@@ -564,7 +567,7 @@ def fetch_posts(limit=10, min_comments=0, batch_size=10, on_batch_complete=None,
             # "taggedInOnly": None,
             # "trackingCode": None,
             # "useDefaultActor": False,
-            "id": USER_ID,
+            "id": uid,
             "__relay_internal__pv__GHLShouldChangeAdIdFieldNamerelayprovider": True,
             "__relay_internal__pv__GHLShouldChangeSponsoredDataFieldNamerelayprovider": True,
             "__relay_internal__pv__CometFeedStory_enable_reactor_facepilerelayprovider": False,
@@ -645,7 +648,7 @@ def fetch_posts(limit=10, min_comments=0, batch_size=10, on_batch_complete=None,
                     # Save the raw response for diagnosis
                     try:
                         os.makedirs("logs/raw_debug", exist_ok=True)
-                        fname = f"logs/raw_debug/page_{USER_ID}_pg{page_num}_{empty_retry_count}.json"
+                        fname = f"logs/raw_debug/page_{uid}_pg{page_num}_{empty_retry_count}.json"
                         with open(fname, "w", encoding="utf-8") as f:
                             f.write(r.text)
                         run_log.log(f"  🔍 Raw response saved: {fname} ({len(r.text)} bytes)")
@@ -800,7 +803,7 @@ def fetch_posts(limit=10, min_comments=0, batch_size=10, on_batch_complete=None,
         # Persist cursor for resume. Kept even when the feed is exhausted,
         # so a later resume continues from the same spot instead of restarting
         if cursor:
-            cursor_store.save_cursor("page", USER_ID, cursor)
+            cursor_store.save_cursor("page", uid, cursor)
 
         if not cursor:
             run_log.log("No more pages. Stopping pagination.")
