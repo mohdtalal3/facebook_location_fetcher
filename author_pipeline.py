@@ -13,7 +13,7 @@ from fb_location import get_location_about, resolve_pfbid
 import author_db
 import run_log
 
-COMMENT_WORKERS = 10  # parallel posts whose comments are fetched at once
+COMMENT_WORKERS = 15  # parallel posts whose comments are fetched at once
 LOCATION_WORKERS = 10  # parallel /about lookups for new authors
 
 
