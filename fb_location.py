@@ -149,11 +149,10 @@ def mobile_url(user_id: str) -> str:
 
 def _looks_like_place(value: str) -> bool:
     """Reject UI strings that happen to contain a comma ('Get the full
-    experience, Keep exploring in the app'). Real locations are short
-    and don't start with UI verbs. No comma-count limit - multi-segment
-    place names are allowed."""
+    experience, Keep exploring in the app'). No length or comma limits -
+    the UI-verb word list does the filtering."""
     v = re.sub(r"\s+", " ", value).strip()
-    if not (3 <= len(v) <= 60):
+    if not v:
         return False
     lv = v.lower()
     bad = ("see ", "get ", "keep ", "explore", "click", "tap ", "join ",
