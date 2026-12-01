@@ -192,6 +192,13 @@ def save_mapping(pfbid, numeric_id):
 
 
 def set_location(user_id, location):
+    """Store a lookup outcome and update status accordingly:
+    found -> done | nothing on a pfbid row -> pfbid_failed | nothing on a
+    numeric row -> no_location (final).
+
+    A pfbid that FAILS resolution keeps no source-tracking rows - they
+    would stay pfbid-keyed forever and are useless (the CSV only exports
+    numeric IDs). Resolved pfbids keep theirs (migrated to numeric)."""
     if location:
         status = "done"
     elif str(user_id).startswith("pfbid"):
@@ -203,6 +210,10 @@ def set_location(user_id, location):
             "UPDATE authors SET location = ?, status = ?, updated_at = ? WHERE user_id = ?",
             (location, status, datetime.now().isoformat(timespec="seconds"), user_id),
         )
+        if status == "pfbid_failed":
+            _get_conn().execute(
+                "DELETE FROM author_sources WHERE user_id = ?", (user_id,)
+            )
         _get_conn().commit()
 
 
