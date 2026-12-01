@@ -77,9 +77,11 @@ def main():
                     "comment_count", "sources", "updated_at"])
         for r in rows:
             srcs = sources_map.get(r["user_id"], [])
-            brands = sorted({s.split("[")[-1].rstrip("]") for s in srcs if "[" in s})
+            # per-brand runs: the brand column is simply the exported brand
+            brands = brand if brand else ", ".join(
+                sorted({s.split("[")[-1].rstrip("]") for s in srcs if "[" in s}))
             w.writerow([r["user_id"], r["first_name"], r["last_name"],
-                        r["gender"], ", ".join(brands), r["location"] or "",
+                        r["gender"], brands, r["location"] or "",
                         r["status"] or "", r["last_comment_date"] or "",
                         r["comment_count"], "; ".join(srcs), r["updated_at"]])
 
