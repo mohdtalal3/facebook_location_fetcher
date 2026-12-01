@@ -117,7 +117,10 @@ def fetch_all(sql, params=None):
     with _lock:
         conn = _get_conn()
         cur = conn.cursor()
-        cur.execute(sql, params or ())
+        if params:
+            cur.execute(sql, params)
+        else:
+            cur.execute(sql)  # no params: literal % (LIKE patterns) stay untouched
         rows = cur.fetchall()
         cur.close()
         return rows
@@ -128,7 +131,10 @@ def execute(sql, params=None):
     with _lock:
         conn = _get_conn()
         cur = conn.cursor()
-        cur.execute(sql, params or ())
+        if params:
+            cur.execute(sql, params)
+        else:
+            cur.execute(sql)
         cur.close()
         conn.commit()
 
@@ -292,13 +298,13 @@ def merge_author(old_id, new_id, location=None):
             VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s)
             ON CONFLICT (user_id) DO UPDATE SET
                 comment_count = comment_count + EXCLUDED.comment_count,
-                first_name = COALESCE(first_name, EXCLUDED.first_name),
-                last_name  = COALESCE(last_name,  EXCLUDED.last_name),
-                gender     = COALESCE(gender,     EXCLUDED.gender),
-                location   = COALESCE(NULLIF(EXCLUDED.location, ''), location),
+                first_name = COALESCE(authors.first_name, EXCLUDED.first_name),
+                last_name  = COALESCE(authors.last_name,  EXCLUDED.last_name),
+                gender     = COALESCE(authors.gender,     EXCLUDED.gender),
+                location   = COALESCE(NULLIF(EXCLUDED.location, ''), authors.location),
                 status     = CASE WHEN EXCLUDED.location IS NOT NULL AND EXCLUDED.location != ''
                                       THEN 'done' ELSE status END,
-                last_comment_date = GREATEST(last_comment_date, EXCLUDED.last_comment_date),
+                last_comment_date = GREATEST(authors.last_comment_date, EXCLUDED.last_comment_date),
                 updated_at = EXCLUDED.updated_at
             """,
             (new_id, old[0], old[1], old[2], location,
@@ -340,12 +346,12 @@ def upsert_author_counts(counts, locations=None):
                                  last_comment_date, comment_count, updated_at, status)
             VALUES %s
             ON CONFLICT (user_id) DO UPDATE SET
-                comment_count = comment_count + EXCLUDED.comment_count,
-                first_name = COALESCE(first_name, EXCLUDED.first_name),
-                last_name  = COALESCE(last_name,  EXCLUDED.last_name),
-                gender     = COALESCE(gender,     EXCLUDED.gender),
-                location   = COALESCE(NULLIF(EXCLUDED.location, ''), location),
-                last_comment_date = GREATEST(last_comment_date, EXCLUDED.last_comment_date),
+                comment_count = authors.comment_count + EXCLUDED.comment_count,
+                first_name = COALESCE(authors.first_name, EXCLUDED.first_name),
+                last_name  = COALESCE(authors.last_name,  EXCLUDED.last_name),
+                gender     = COALESCE(authors.gender,     EXCLUDED.gender),
+                location   = COALESCE(NULLIF(EXCLUDED.location, ''), authors.location),
+                last_comment_date = GREATEST(authors.last_comment_date, EXCLUDED.last_comment_date),
                 updated_at = EXCLUDED.updated_at
         """, rows,
             template="(%s, %s, %s, %s, %s, %s, %s, %s, 'pending')")
