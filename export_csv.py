@@ -36,14 +36,14 @@ def main():
         "ORDER BY comment_count DESC, user_id"
     ).fetchall()
 
-    # sources per author: "Name (type); Name (type)"
+    # sources per author: "Name (type ID); Name (type ID)"
     sources_map = {}
-    for uid, name, stype in conn.execute(
-        "SELECT a.user_id, s.name, s.type FROM author_sources a "
+    for uid, name, stype, sid in conn.execute(
+        "SELECT a.user_id, s.name, s.type, s.source_id FROM author_sources a "
         "JOIN sources s ON s.source_id = a.source_id"
     ):
         label = name or stype or "unknown"
-        sources_map.setdefault(uid, []).append(f"{label} ({stype})" if stype else label)
+        sources_map.setdefault(uid, []).append(f"{label} ({stype} {sid})")
 
     with open(out_path, "w", encoding="utf-8-sig", newline="") as f:
         w = csv.writer(f)

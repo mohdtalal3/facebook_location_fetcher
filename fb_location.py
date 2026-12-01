@@ -130,7 +130,8 @@ def _extract_fields(text: str) -> dict:
         if fields:
             break
     if not fields:
-        fields = _generic_location_scan(text)
+        fields = {k: v for k, v in _generic_location_scan(text).items()
+                  if _looks_like_place(v)}
     return fields
 
 
@@ -146,6 +147,20 @@ def mobile_url(user_id: str) -> str:
     return f"https://m.facebook.com/{user_id}"
 
 
+def _looks_like_place(value: str) -> bool:
+    """Reject UI strings that happen to contain a comma ('Get the full
+    experience, Keep exploring in the app'). Real locations are short,
+    1-2 comma segments, and don't start with UI verbs."""
+    v = re.sub(r"\s+", " ", value).strip()
+    if not (3 <= len(v) <= 45) or v.count(",") > 2:
+        return False
+    lv = v.lower()
+    bad = ("see ", "get ", "keep ", "explore", "click", "tap ", "join ",
+           "learn", "sign ", "log ", "the app", "people are", "what ",
+           "about", "listing", "loving", "talking", "http", "www")
+    return not any(b in lv for b in bad)
+
+
 def _extract_mobile_fields(html: str) -> dict:
     """Pull the location from a full m.facebook.com profile page."""
     fields = {}
@@ -157,12 +172,14 @@ def _extract_mobile_fields(html: str) -> dict:
         fields["hometown"] = re.sub(r"\s+", " ", m.group(1)).strip()
     if "current_city" not in fields:
         # bare aria-label variant ("  Saginaw, Michigan") or the styled
-        # span in the Personal-details row - full state names allowed
+        # span in the Personal-details row - full state names allowed,
+        # UI strings rejected
         m = MOBILE_HEADER_CITY_RE.search(html) or MOBILE_SPAN_LOCATION_RE.search(html)
-        if m:
+        if m and _looks_like_place(m.group(1)):
             fields["current_city"] = re.sub(r"\s+", " ", m.group(1)).strip()
     if not fields:
-        fields = _generic_location_scan(html)
+        fields = {k: v for k, v in _generic_location_scan(html).items()
+                  if _looks_like_place(v)}
     return fields
 
 
