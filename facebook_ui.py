@@ -553,6 +553,7 @@ class ScraperThread(QThread):
 
         # Global cap on concurrent comment requests across ALL sources
         comment_slots = _threading.BoundedSemaphore(COMMENT_WORKERS)
+        WAVE_SIZE = 3  # sources fetching feeds in parallel per wave
         total_sources = len(urls)
         processed = {"n": 0}
         lock = _threading.Lock()
