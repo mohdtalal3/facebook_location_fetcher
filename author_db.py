@@ -60,6 +60,25 @@ def _get_conn():
                 numeric_id TEXT NOT NULL
             )
         """)
+        # Source tracking: which group/page each author came from
+        _conn.execute("""
+            CREATE TABLE IF NOT EXISTS sources (
+                source_id TEXT PRIMARY KEY,
+                type      TEXT,
+                name      TEXT,
+                url       TEXT
+            )
+        """)
+        _conn.execute("""
+            CREATE TABLE IF NOT EXISTS author_sources (
+                user_id    TEXT,
+                source_id  TEXT,
+                first_seen TEXT,
+                last_seen  TEXT,
+                sightings  INTEGER NOT NULL DEFAULT 0,
+                PRIMARY KEY (user_id, source_id)
+            )
+        """)
         # Partial index: the location filler polls "location IS NULL" every
         # few seconds - without this that's a full table scan per poll.
         _conn.execute("""
@@ -125,6 +144,41 @@ def get_numeric_for(pfbid):
             "SELECT numeric_id FROM pfbid_map WHERE pfbid = ?", (pfbid,)
         ).fetchone()
     return row[0] if row else None
+
+
+def upsert_source(source_id, source_type, name=None, url=None):
+    """Register/update a scraped group or page."""
+    with _lock:
+        _get_conn().execute(
+            """
+            INSERT INTO sources (source_id, type, name, url) VALUES (?, ?, ?, ?)
+            ON CONFLICT(source_id) DO UPDATE SET
+                type = COALESCE(NULLIF(excluded.type, ''), sources.type),
+                name = COALESCE(NULLIF(excluded.name, ''), sources.name),
+                url  = COALESCE(NULLIF(excluded.url,  ''), sources.url)
+            """,
+            (str(source_id), source_type, name, url),
+        )
+        _get_conn().commit()
+
+
+def record_author_sources(counts, source_id):
+    """Record that each author in `counts` was seen in `source_id`.
+    counts: {user_id: {..., "count": n}} - n = comments in this batch."""
+    now = datetime.now().isoformat(timespec="seconds")
+    with _lock:
+        for uid, info in counts.items():
+            _get_conn().execute(
+                """
+                INSERT INTO author_sources (user_id, source_id, first_seen, last_seen, sightings)
+                VALUES (?, ?, ?, ?, ?)
+                ON CONFLICT(user_id, source_id) DO UPDATE SET
+                    last_seen = excluded.last_seen,
+                    sightings = sightings + excluded.sightings
+                """,
+                (uid, str(source_id), now, now, info.get("count", 0)),
+            )
+        _get_conn().commit()
 
 
 def save_mapping(pfbid, numeric_id):

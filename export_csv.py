@@ -36,15 +36,25 @@ def main():
         "ORDER BY comment_count DESC, user_id"
     ).fetchall()
 
+    # sources per author: "Name (type); Name (type)"
+    sources_map = {}
+    for uid, name, stype in conn.execute(
+        "SELECT a.user_id, s.name, s.type FROM author_sources a "
+        "JOIN sources s ON s.source_id = a.source_id"
+    ):
+        label = name or stype or "unknown"
+        sources_map.setdefault(uid, []).append(f"{label} ({stype})" if stype else label)
+
     with open(out_path, "w", encoding="utf-8-sig", newline="") as f:
         w = csv.writer(f)
         w.writerow(["user_id", "first_name", "last_name", "gender",
                     "location", "status", "last_comment_date",
-                    "comment_count", "updated_at"])
+                    "comment_count", "sources", "updated_at"])
         for r in rows:
             w.writerow([r["user_id"], r["first_name"], r["last_name"],
                         r["gender"], r["location"] or "", r["status"] or "",
                         r["last_comment_date"] or "", r["comment_count"],
+                        "; ".join(sources_map.get(r["user_id"], [])),
                         r["updated_at"]])
 
     located = sum(1 for r in rows if r["location"])

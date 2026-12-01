@@ -307,7 +307,7 @@ def scrape_page_posts():
     fetch_page_posts(
         count,
         batch_size=10,
-        on_batch_complete=lambda batch, total, limit: process_post_batch(batch, "page_post"),
+        on_batch_complete=lambda batch, total, limit: process_post_batch(batch, "page_post", source_id=page_id),
         resume=resume,
         max_hours=max_hours,
     )
@@ -370,7 +370,7 @@ def scrape_group_posts():
     fetch_group_posts(
         count,
         batch_size=10,
-        on_batch_complete=lambda batch, total, limit: process_post_batch(batch, "group_post"),
+        on_batch_complete=lambda batch, total, limit: process_post_batch(batch, "group_post", source_id=group_id),
         resume=resume,
         max_hours=max_hours,
     )

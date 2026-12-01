@@ -557,10 +557,11 @@ class ScraperThread(QThread):
         processed = {"n": 0}
         lock = _threading.Lock()
 
-        def process_post(source_id, post, post_type):
+        def process_post(source_id, post, post_type, source_name=None):
             run_log.set_source(post_type, source_id)
             with comment_slots:
-                process_single_post_saved(post, post_type, cookies=self.cookies)
+                process_single_post_saved(post, post_type, cookies=self.cookies,
+                                          source_id=source_id, source_name=source_name)
             with lock:
                 processed["n"] += 1
 
@@ -586,7 +587,8 @@ class ScraperThread(QThread):
                         # producer fetches more posts
                         self.log(f"[Source {idx}] 📦 Batch of {len(batch_posts)} posts -> scraping comments...")
                         with ThreadPoolExecutor(max_workers=COMMENT_WORKERS) as pool:
-                            list(pool.map(lambda p: process_post(source_id, p, post_type), batch_posts))
+                            list(pool.map(lambda p: process_post(source_id, p, post_type,
+                                                                 group_post_scraper_v2.GROUP_NAME), batch_posts))
                         self.log(f"[Source {idx}] ✓ Batch done ({total_so_far}/{total_limit}) - back to fetching posts")
 
                     fetch_group_posts(count, min_comments, batch_size=10,
@@ -606,7 +608,8 @@ class ScraperThread(QThread):
                     def process_batch(batch_posts, total_so_far, total_limit):
                         self.log(f"[Source {idx}] 📦 Batch of {len(batch_posts)} posts -> scraping comments...")
                         with ThreadPoolExecutor(max_workers=COMMENT_WORKERS) as pool:
-                            list(pool.map(lambda p: process_post(source_id, p, post_type), batch_posts))
+                            list(pool.map(lambda p: process_post(source_id, p, post_type,
+                                                                 post_scraper.PAGE_NAME), batch_posts))
                         self.log(f"[Source {idx}] ✓ Batch done ({total_so_far}/{total_limit}) - back to fetching posts")
 
                     fetch_page_posts(count, min_comments, batch_size=10,
