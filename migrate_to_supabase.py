@@ -131,22 +131,6 @@ def main():
     total += len(rows)
     print(f"pfbid_map: {len(rows)}")
 
-    # cursors (SQLite file may or may not have a cursors table)
-    if "cursors" in [r[0] for r in lite.execute(
-            "SELECT name FROM sqlite_master WHERE type='table'")]:
-        rows = rows_of("cursors", ["source_type", "source_id", "cursor"])
-        with author_db._lock:
-            conn = author_db._get_conn()
-            cur = conn.cursor()
-            from psycopg2.extras import execute_values
-            execute_values(cur, """
-                INSERT INTO cursors (source_type, source_id, cursor) VALUES %s
-                ON CONFLICT (source_type, source_id) DO UPDATE SET cursor = EXCLUDED.cursor
-            """, rows)
-            conn.commit()
-        total += len(rows)
-        print(f"cursors: {len(rows)}")
-
     print(f"\nMigration complete: {total} rows pushed to Supabase.")
 
 

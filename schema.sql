@@ -41,13 +41,6 @@ CREATE TABLE IF NOT EXISTS author_sources (
     PRIMARY KEY (user_id, source_id)
 );
 
-CREATE TABLE IF NOT EXISTS cursors (
-    source_type TEXT,
-    source_id   TEXT,
-    cursor      TEXT,
-    PRIMARY KEY (source_type, source_id)
-);
-
 CREATE INDEX IF NOT EXISTS idx_authors_pending_location
     ON authors(user_id) WHERE location IS NULL;
 
