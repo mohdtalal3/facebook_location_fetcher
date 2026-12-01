@@ -1,27 +1,23 @@
-"""Quick stats for fb_authors.db.
+"""Quick stats for the Supabase/Postgres author database.
 
 Usage:
     python3 stats.py
 """
 import os
-import sqlite3
+import sys
 
-DB_PATH = "fb_authors.db"
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import author_db
 
 
 def main():
-    if not os.path.exists(DB_PATH):
-        print(f"No database found ({DB_PATH}) - run the scraper first.")
-        return
-
-    conn = sqlite3.connect(DB_PATH)
-    q = lambda sql: conn.execute(sql).fetchone()[0]
+    q = lambda sql: author_db.fetch_all(sql)[0][0]
 
     total = q("SELECT COUNT(*) FROM authors")
     located = q("SELECT COUNT(*) FROM authors WHERE location IS NOT NULL AND location != ''")
-    numeric = q("SELECT COUNT(*) FROM authors WHERE user_id NOT GLOB 'pfbid*'")
+    numeric = q("SELECT COUNT(*) FROM authors WHERE user_id NOT LIKE 'pfbid%'")
     failed = q("SELECT COUNT(*) FROM authors WHERE location = ''")
-    pfbid = q("SELECT COUNT(*) FROM authors WHERE user_id GLOB 'pfbid*'")
+    pfbid = q("SELECT COUNT(*) FROM authors WHERE user_id LIKE 'pfbid%'")
     pending = q("SELECT COUNT(*) FROM authors WHERE location IS NULL")
 
     print("=" * 40)

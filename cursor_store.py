@@ -1,45 +1,28 @@
-"""Persist feed pagination cursors so scraping can resume where it left off.
-
-Cursors are stored per source in cursors.json:
-    {"group": {"<group_id>": "<cursor>"}, "page": {"<page_id>": "<cursor>"}}
-
-Flow: after each fetched page the cursor is saved; when the feed is
-exhausted the cursor is cleared. Passing resume=True to fetch_posts
-continues from the last saved cursor.
-"""
-import json
-import os
-
-CURSORS_FILE = "cursors.json"
-
-
-def _load():
-    if os.path.exists(CURSORS_FILE):
-        try:
-            with open(CURSORS_FILE) as f:
-                return json.load(f)
-        except Exception:
-            return {}
-    return {}
-
-
-def _write(data):
-    with open(CURSORS_FILE, "w") as f:
-        json.dump(data, f, indent=2)
+"""Pagination cursor storage - now in the central Supabase/Postgres DB,
+so cursors are shared across all VMs (per source_type + source_id)."""
+import author_db
 
 
 def save_cursor(kind, key, cursor):
-    data = _load()
-    data.setdefault(kind, {})[str(key)] = cursor
-    _write(data)
+    author_db.execute(
+        """
+        INSERT INTO cursors (source_type, source_id, cursor) VALUES (%s, %s, %s)
+        ON CONFLICT (source_type, source_id) DO UPDATE SET cursor = EXCLUDED.cursor
+        """,
+        (kind, str(key), cursor),
+    )
 
 
 def load_cursor(kind, key):
-    return _load().get(kind, {}).get(str(key))
+    rows = author_db.fetch_all(
+        "SELECT cursor FROM cursors WHERE source_type = %s AND source_id = %s",
+        (kind, str(key)),
+    )
+    return rows[0][0] if rows else None
 
 
 def clear_cursor(kind, key):
-    data = _load()
-    if str(key) in data.get(kind, {}):
-        data[kind].pop(str(key), None)
-        _write(data)
+    author_db.execute(
+        "DELETE FROM cursors WHERE source_type = %s AND source_id = %s",
+        (kind, str(key)),
+    )

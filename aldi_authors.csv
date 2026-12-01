@@ -1,0 +1,4 @@
+﻿user_id,first_name,last_name,gender,brand,location,status,last_comment_date,comment_count,sources,updated_at
+10001,Sue,Nelson,female,aldi,"Stow, Ohio",done,2026-12-01T18:40:00,5,ALDI Aisle of Shame Community (group 542039490715268) [aldi],2026-12-02T10:00:00
+10002,Mandy,Norris,female,aldi,"Westfield, Indiana",done,2026-12-01T14:27:00,4,ALDI Aisle of Shame Community (group 542039490715268) [aldi],2026-12-02T10:00:00
+10003,Melissa,Hoffman,female,aldi,,no_location,2026-12-01T09:00:00,3,ALDI USA (page 100077194585338) [aldi],2026-12-02T10:00:00

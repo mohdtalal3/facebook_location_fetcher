@@ -3,3 +3,4 @@ PyQt6
 python-dotenv
 seleniumbase
 curl_cffi
+psycopg2-binary

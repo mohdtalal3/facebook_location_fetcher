@@ -1,4 +1,4 @@
-"""Export numeric-ID authors from fb_authors.db to CSV.
+"""Export numeric-ID authors from the Supabase/Postgres DB to CSV.
 
 Only FINAL rows: numeric-ID authors whose location check is done
 (found or confirmed nothing). Pending rows (NULL = filler hasn't
@@ -11,17 +11,13 @@ Usage:
 """
 import csv
 import os
-import sqlite3
 import sys
 
-DB_PATH = "fb_authors.db"
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import author_db
 
 
 def main():
-    if not os.path.exists(DB_PATH):
-        print(f"No database found ({DB_PATH}) - run the scraper first.")
-        return
-
     out_path = "fb_authors.csv"
     args = [a for a in sys.argv[1:] if not a.startswith("--")]
     if args:
@@ -32,9 +28,6 @@ def main():
         if idx + 1 < len(sys.argv):
             brand = sys.argv[idx + 1].strip().lower()
 
-    conn = sqlite3.connect(DB_PATH)
-    conn.row_factory = sqlite3.Row
-
     # brand filter: authors that have at least one author_sources row in a
     # source tagged with this brand
     brand_join = ""
@@ -42,28 +35,28 @@ def main():
     if brand:
         brand_join = (
             " AND user_id IN (SELECT a.user_id FROM author_sources a "
-            "JOIN sources s ON s.source_id = a.source_id WHERE LOWER(s.brand) = ?)"
+            "JOIN sources s ON s.source_id = a.source_id WHERE LOWER(s.brand) = %s)"
         )
         brand_params = [brand]
 
-    rows = conn.execute(
+    rows = author_db.fetch_all(
         "SELECT user_id, first_name, last_name, gender, location, status, "
         "last_comment_date, comment_count, updated_at FROM authors "
-        "WHERE user_id NOT GLOB 'pfbid*' AND location IS NOT NULL "
+        "WHERE user_id NOT LIKE 'pfbid%' AND location IS NOT NULL "
         + brand_join +
         " ORDER BY comment_count DESC, user_id",
         brand_params,
-    ).fetchall()
+    )
 
-    # sources per author: "Name (type ID); Name (type ID)" (+ brand filter)
+    # sources per author: "Name (type ID) [brand]; ..."
     sources_map = {}
     squery = ("SELECT a.user_id, s.name, s.type, s.source_id, s.brand "
               "FROM author_sources a JOIN sources s ON s.source_id = a.source_id")
     sparams = []
     if brand:
-        squery += " WHERE LOWER(s.brand) = ?"
+        squery += " WHERE LOWER(s.brand) = %s"
         sparams = [brand]
-    for uid, name, stype, sid, sbrand in conn.execute(squery, sparams):
+    for uid, name, stype, sid, sbrand in author_db.fetch_all(squery, sparams):
         label = name or stype or "unknown"
         src = f"{label} ({stype} {sid})"
         if sbrand:
@@ -76,25 +69,17 @@ def main():
                     "location", "status", "last_comment_date",
                     "comment_count", "sources", "updated_at"])
         for r in rows:
-            srcs = sources_map.get(r["user_id"], [])
+            srcs = sources_map.get(r[0], [])
             # per-brand runs: the brand column is simply the exported brand
             brands = brand if brand else ", ".join(
                 sorted({s.split("[")[-1].rstrip("]") for s in srcs if "[" in s}))
-            w.writerow([r["user_id"], r["first_name"], r["last_name"],
-                        r["gender"], brands, r["location"] or "",
-                        r["status"] or "", r["last_comment_date"] or "",
-                        r["comment_count"], "; ".join(srcs), r["updated_at"]])
+            w.writerow([r[0], r[1], r[2], r[3], brands, r[4] or "",
+                        r[5] or "", r[6] or "", r[7],
+                        "; ".join(srcs), r[8]])
 
-    located = sum(1 for r in rows if r["location"])
+    located = sum(1 for r in rows if r[4])
     print(f"Exported {len(rows):,} final numeric-ID authors -> {out_path}"
           + (f" (brand: {brand})" if brand else ""))
-    print(f"  with location    : {located:,}")
-    print(f"  without location : {len(rows) - located:,}")
-    print(f"  (pending rows excluded - they're still in the filler queue)")
-    print("  sorted by comment count (highest first)")
-
-    located = sum(1 for r in rows if r["location"])
-    print(f"Exported {len(rows):,} final numeric-ID authors -> {out_path}")
     print(f"  with location    : {located:,}")
     print(f"  without location : {len(rows) - located:,}")
     print(f"  (pending rows excluded - they're still in the filler queue)")
