@@ -565,81 +565,88 @@ class ScraperThread(QThread):
             with lock:
                 processed["n"] += 1
 
-        def producer(url, idx):
-            """One thread per source: fetch 10 posts -> comments -> fetch -> ...
+        # Build the source list upfront (detect group vs page per URL)
+        sources = []
+        for idx, url in enumerate(urls, 1):
+            if "/groups/" in url or "group" in url.lower():
+                sid = extract_group_id_from_url(url, cookies=self.cookies)
+                if not sid:
+                    self.log(f"[Source {idx}] ❌ Could not extract group ID from URL")
+                    continue
+                sources.append({"idx": idx, "type": "group_post", "id": sid,
+                                "fetched": 0,
+                                "resume_next": self.params.get('resume', False)})
+                self.log(f"[Source {idx}] ✅ Group ID: {sid}")
+                group_post_scraper_v2.HEADERS["referer"] = f"https://www.facebook.com/groups/{sid}/"
+            else:
+                sid = extract_user_id_from_url(url, cookies=self.cookies)
+                if not sid:
+                    self.log(f"[Source {idx}] ❌ Could not extract page ID from URL")
+                    continue
+                sources.append({"idx": idx, "type": "page_post", "id": sid,
+                                "fetched": 0,
+                                "resume_next": self.params.get('resume', False)})
+                self.log(f"[Source {idx}] ✅ Page ID: {sid}")
 
-            Accepts BOTH group URLs (/groups/...) and page/profile URLs."""
-            try:
-                self.log(f"\n[Source {idx}/{total_sources}] Processing URL: {url}")
+        def run_turn(src):
+            """One turn: fetch the next batch of 5 posts for this source and
+            scrape their comments (blocking). Returns posts fetched."""
+            src_id, src_type = src["id"], src["type"]
+            run_log.set_source(src_type, src_id)
 
-                if "/groups/" in url or "group" in url.lower():
-                    source_id = extract_group_id_from_url(url, cookies=self.cookies)
-                    if not source_id:
-                        self.log(f"[Source {idx}] ❌ Could not extract group ID from URL")
-                        return
-                    post_type = "group_post"
-                    self.log(f"[Source {idx}] ✅ Group ID: {source_id}")
-                    run_log.set_source("group", source_id)
-                    group_post_scraper_v2.HEADERS["referer"] = f"https://www.facebook.com/groups/{source_id}/"
+            def process_batch(batch_posts, total_so_far, total_limit):
+                self.log(f"[Source {src['idx']}] 📦 Batch of {len(batch_posts)} posts -> scraping comments...")
+                name = (group_post_scraper_v2.GROUP_NAME if src_type == "group_post"
+                        else post_scraper.PAGE_NAME)
+                with ThreadPoolExecutor(max_workers=COMMENT_WORKERS) as pool:
+                    list(pool.map(lambda p: process_post(src_id, p, src_type, name), batch_posts))
+                self.log(f"[Source {src['idx']}] ✓ Batch done - passing turn")
 
-                    def process_batch(batch_posts, total_so_far, total_limit):
-                        # BLOCKING: scrape this batch's comments before the
-                        # producer fetches more posts
-                        self.log(f"[Source {idx}] 📦 Batch of {len(batch_posts)} posts -> scraping comments...")
-                        with ThreadPoolExecutor(max_workers=COMMENT_WORKERS) as pool:
-                            list(pool.map(lambda p: process_post(source_id, p, post_type,
-                                                                 group_post_scraper_v2.GROUP_NAME), batch_posts))
-                        self.log(f"[Source {idx}] ✓ Batch done ({total_so_far}/{total_limit}) - back to fetching posts")
+            if src_type == "group_post":
+                posts = fetch_group_posts(5, min_comments, batch_size=5,
+                                          on_batch_complete=process_batch,
+                                          resume=src.get("resume_next", True), deadline=deadline,
+                                          group_id=src_id)
+            else:
+                posts = fetch_page_posts(5, min_comments, batch_size=5,
+                                         on_batch_complete=process_batch,
+                                         resume=src.get("resume_next", True), deadline=deadline,
+                                         user_id=src_id)
+            src["fetched"] += len(posts)
+            src["resume_next"] = True  # cursor saved - later turns always resume
+            return len(posts)
 
-                    fetch_group_posts(count, min_comments, batch_size=5,
-                                      on_batch_complete=process_batch,
-                                      resume=self.params.get('resume', False),
-                                      deadline=deadline,
-                                      group_id=source_id)
-                else:
-                    source_id = extract_user_id_from_url(url, cookies=self.cookies)
-                    if not source_id:
-                        self.log(f"[Source {idx}] ❌ Could not extract page ID from URL")
-                        return
-                    post_type = "page_post"
-                    self.log(f"[Source {idx}] ✅ Page ID: {source_id}")
-                    run_log.set_source("page", source_id)
-
-                    def process_batch(batch_posts, total_so_far, total_limit):
-                        self.log(f"[Source {idx}] 📦 Batch of {len(batch_posts)} posts -> scraping comments...")
-                        with ThreadPoolExecutor(max_workers=COMMENT_WORKERS) as pool:
-                            list(pool.map(lambda p: process_post(source_id, p, post_type,
-                                                                 post_scraper.PAGE_NAME), batch_posts))
-                        self.log(f"[Source {idx}] ✓ Batch done ({total_so_far}/{total_limit}) - back to fetching posts")
-
-                    fetch_page_posts(count, min_comments, batch_size=5,
-                                     on_batch_complete=process_batch,
-                                     resume=self.params.get('resume', False),
-                                     deadline=deadline,
-                                     user_id=source_id)
-
-                # Announce in the GUI log if this producer stopped on the deadline
+        # ROUND-ROBIN: cycle through sources; each turn = one 5-post batch.
+        # Only ONE feed stream is active at a time (gentle on Facebook);
+        # every source gets its turn in order, then we come back around.
+        pending = list(sources)
+        while pending:
+            if deadline and _time.time() > deadline:
+                self.log(f"\n⏱️ TIME LIMIT REACHED - scraping stopped. The location "
+                         f"filler keeps running; resume later picks up from the saved cursors.")
+                break
+            for src in list(pending):
                 if deadline and _time.time() > deadline:
-                    self.log(f"⏱️ TIME LIMIT REACHED - scraping stopped "
-                             f"(source {source_id}). The location filler keeps "
-                             f"running; resume later picks up from the saved cursor.")
-            except Exception as e:
-                self.log(f"[Source {idx}] ❌ Error: {e}")
-
-        # One producer thread per source (they run in parallel with each other)
-        producers = [
-            _threading.Thread(target=producer, args=(url, i), daemon=True)
-            for i, url in enumerate(urls, 1)
-        ]
-        for t in producers:
-            t.start()
-        for t in producers:
-            t.join()
+                    break
+                if count > 0 and src["fetched"] >= count:
+                    self.log(f"[Source {src['idx']}] ✓ Reached {count} posts - source complete")
+                    pending.remove(src)
+                    continue
+                self.log(f"[Source {src['idx']}] 🔁 Turn: fetching next 5 posts "
+                         f"({src['fetched']} done so far)...")
+                try:
+                    n = run_turn(src)
+                except Exception as e:
+                    self.log(f"[Source {src['idx']}] ❌ Error: {e}")
+                    n = 0
+                if n == 0:
+                    self.log(f"[Source {src['idx']}] ✅ Feed exhausted - source complete")
+                    pending.remove(src)
 
         time_up = deadline is not None and _time.time() > deadline
         self.finished_signal.emit(
             True,
-            f"Finished: {processed['n']} posts processed from {total_sources} source(s)"
+            f"Finished: {processed['n']} posts processed across {total_sources} source(s)"
             + (" - TIME LIMIT REACHED (location filler still running)" if time_up else "")
         )
 
