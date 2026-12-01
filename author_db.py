@@ -104,6 +104,10 @@ def _init_schema():
             );
             CREATE INDEX IF NOT EXISTS idx_authors_pending_location
                 ON authors(user_id) WHERE location IS NULL;
+            CREATE INDEX IF NOT EXISTS idx_author_sources_source
+                ON author_sources(source_id);
+            CREATE INDEX IF NOT EXISTS idx_sources_brand
+                ON sources(brand);
         """)
         # columns for pre-existing partial tables
         cur.execute("ALTER TABLE authors ADD COLUMN IF NOT EXISTS status TEXT")
