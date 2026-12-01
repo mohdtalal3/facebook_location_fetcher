@@ -591,7 +591,7 @@ class ScraperThread(QThread):
                                                                  group_post_scraper_v2.GROUP_NAME), batch_posts))
                         self.log(f"[Source {idx}] ✓ Batch done ({total_so_far}/{total_limit}) - back to fetching posts")
 
-                    fetch_group_posts(count, min_comments, batch_size=10,
+                    fetch_group_posts(count, min_comments, batch_size=5,
                                       on_batch_complete=process_batch,
                                       resume=self.params.get('resume', False),
                                       deadline=deadline,
@@ -612,7 +612,7 @@ class ScraperThread(QThread):
                                                                  post_scraper.PAGE_NAME), batch_posts))
                         self.log(f"[Source {idx}] ✓ Batch done ({total_so_far}/{total_limit}) - back to fetching posts")
 
-                    fetch_page_posts(count, min_comments, batch_size=10,
+                    fetch_page_posts(count, min_comments, batch_size=5,
                                      on_batch_complete=process_batch,
                                      resume=self.params.get('resume', False),
                                      deadline=deadline,
