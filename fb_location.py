@@ -27,6 +27,19 @@ import sys
 import threading
 
 import requests
+
+# Browser-impersonating HTTP client: defeats TLS-fingerprint detection.
+# Falls back to plain requests if curl_cffi is not installed.
+try:
+    from curl_cffi import requests as curl_requests
+    _CURL_AVAILABLE = True
+except ImportError:
+    curl_requests = None
+    _CURL_AVAILABLE = False
+
+# impersonation targets (curl_cffi): paired with our User-Agents
+IMPERSONATE_DESKTOP = "chrome116"   # desktop Chrome — matches BROWSER_HEADERS
+IMPERSONATE_MOBILE = "safari15_5"   # Safari — closest match to our iPhone UA
 from dotenv import load_dotenv
 
 load_dotenv()
@@ -66,7 +79,11 @@ MOBILE_UA = (
 )
 MOBILE_LOCATION_RE = re.compile(r'aria-label="(?:Location|Current [Cc]ity|Current [Tt]own),\s*([^"]+)"')
 MOBILE_HOMETOWN_RE = re.compile(r'aria-label="Hometown,\s*([^"]+)"')
-MOBILE_HEADER_CITY_RE = re.compile(r'aria-label="([A-Za-z .\'-]+,\s*[A-Z]{2})"')
+MOBILE_HEADER_CITY_RE = re.compile(r'aria-label="\s*([A-Za-z .\'-]+,\s*[A-Za-z .\'()-]+)"')
+# the Personal-details row renders the city as a styled span
+MOBILE_SPAN_LOCATION_RE = re.compile(
+    r'white-space:pre-wrap;overflow-wrap:break-word">([A-Za-z .\'-]+,\s*[A-Za-z .\'()-]+)</span>'
+)
 
 # stub pages redirect via JS: window.location.replace("...&hpir=1...")
 JS_REDIRECT_RE = re.compile(r'window\.location\.replace\("((?:[^"\\]|\\.)*)"\)')
@@ -109,22 +126,6 @@ def mobile_url(user_id: str) -> str:
     return f"https://m.facebook.com/{user_id}"
 
 
-def _mobile_get(url, cookies=None):
-    """GET a mobile page, following the JS redirect that stub pages use
-    (window.location.replace to the same URL with &hpir=1)."""
-    r = requests.get(url, headers={**BROWSER_HEADERS, "User-Agent": MOBILE_UA},
-                     cookies=cookies, proxies=REQUESTS_PROXIES, timeout=30)
-    if len(r.text) < 10000:
-        m = JS_REDIRECT_RE.search(r.text)
-        if m:
-            target = m.group(1).replace("\\/", "/").replace("\\", "")
-            r2 = requests.get(target, headers={**BROWSER_HEADERS, "User-Agent": MOBILE_UA},
-                              cookies=cookies, proxies=REQUESTS_PROXIES, timeout=30)
-            if len(r2.text) > len(r.text):
-                return r2
-    return r
-
-
 def _extract_mobile_fields(html: str) -> dict:
     """Pull the location from a full m.facebook.com profile page."""
     fields = {}
@@ -134,10 +135,12 @@ def _extract_mobile_fields(html: str) -> dict:
     m = MOBILE_HOMETOWN_RE.search(html)
     if m:
         fields["hometown"] = re.sub(r"\s+", " ", m.group(1)).strip()
-    if not fields:
-        m = MOBILE_HEADER_CITY_RE.search(html)
+    if "current_city" not in fields:
+        # bare aria-label variant ("  Saginaw, Michigan") or the styled
+        # span in the Personal-details row - full state names allowed
+        m = MOBILE_HEADER_CITY_RE.search(html) or MOBILE_SPAN_LOCATION_RE.search(html)
         if m:
-            fields["current_city"] = m.group(1)
+            fields["current_city"] = re.sub(r"\s+", " ", m.group(1)).strip()
     return fields
 
 
@@ -169,15 +172,23 @@ def resolve_pfbid(pfbid: str, cookies: dict | None = None) -> dict:
     return {"id": numeric or pfbid, "status": "ok", **fields}
 
 
-def _get_with_rate_limit(url, headers, cookies=None, attempts=2):
+def _get_with_rate_limit(url, headers, cookies=None, attempts=2, impersonate=None):
     """GET that respects the location stream's rate-limit pause: waits before
     the request; if the response is a rate-limit reply, triggers the pause
-    for the location stream and retries once after it clears."""
+    for the location stream and retries once after it clears.
+
+    Uses curl_cffi browser impersonation when available (defeats TLS
+    fingerprint detection), falling back to plain requests otherwise."""
     import throttle
     for attempt in range(attempts):
         throttle.wait_if_paused("locations")
-        r = requests.get(url, headers=headers, cookies=cookies,
-                         proxies=REQUESTS_PROXIES, timeout=30)
+        if _CURL_AVAILABLE:
+            r = curl_requests.get(url, headers=headers, cookies=cookies,
+                                  proxies=REQUESTS_PROXIES, timeout=30,
+                                  impersonate=impersonate)
+        else:
+            r = requests.get(url, headers=headers, cookies=cookies,
+                             proxies=REQUESTS_PROXIES, timeout=30)
         if throttle.is_rate_limited(r.text, r.status_code):
             throttle.trigger("locations")
             if attempt < attempts - 1:
@@ -186,17 +197,19 @@ def _get_with_rate_limit(url, headers, cookies=None, attempts=2):
     return r
 
 
-def _get_full(url, headers, cookies=None, max_hops=2):
+def _get_full(url, headers, cookies=None, max_hops=2, impersonate=None):
     """GET that waits for the FULL page: if the response is a JS-redirect
     stub (window.location.replace), follows it until real content arrives.
     Works for both desktop and mobile responses."""
-    r = _get_with_rate_limit(url, headers=headers, cookies=cookies)
+    r = _get_with_rate_limit(url, headers=headers, cookies=cookies,
+                             impersonate=impersonate)
     for _ in range(max_hops):
         m = JS_REDIRECT_RE.search(r.text)
         if not m:
             break
         target = m.group(1).replace("\\/", "/").replace("\\", "")
-        r2 = _get_with_rate_limit(target, headers=headers, cookies=cookies)
+        r2 = _get_with_rate_limit(target, headers=headers, cookies=cookies,
+                                  impersonate=impersonate)
         if len(r2.text) > len(r.text):
             r = r2
         else:
@@ -204,34 +217,19 @@ def _get_full(url, headers, cookies=None, max_hops=2):
     return r
 
 
-def _is_login_wall(resp):
-    """True when the response is a login wall (profile requires auth) -
-    NOT the same as a degraded render, and not worth retrying."""
-    if "/login" in (resp.url or ""):
-        return True
-    body = resp.text or ""
-    return ("Log into Facebook" in body or "Entre para" in body
-            or "login_form" in body)
-
-
 def _mobile_get(url, cookies=None):
-    """GET a mobile page: full-redirect aware.
-
-    Two kinds of small responses, handled differently:
-      - LOGIN WALL  -> fail fast, no retries (a fresh IP doesn't help;
-                       the profile needs authentication)
-      - DEGRADED RENDER (stripped page, no wall) -> retried up to 2x on
-        fresh rotating IPs (transient server state, not a verdict)"""
-    import run_log
+    """GET a mobile page: full-redirect aware + retries degraded renders
+    (Facebook intermittently serves 10-50KB stripped pages to datacenter
+    IPs; a full render is 250KB+). Degraded pages are retried on fresh
+    rotating IPs - they are a transient server state, not a verdict."""
     MH = {**BROWSER_HEADERS, "User-Agent": MOBILE_UA}
-    r = _get_full(url, headers=MH, cookies=cookies)
-    if _is_login_wall(r):
-        run_log.log(f"🧰 login wall on {url[:60]} - fail fast (no retry)")
-        return r
+    r = _get_full(url, headers=MH, cookies=cookies,
+                  impersonate=IMPERSONATE_MOBILE)
     for _ in range(2):
         if len(r.text) >= 100_000:
             break
-        r2 = _get_full(url, headers=MH, cookies=cookies)
+        r2 = _get_full(url, headers=MH, cookies=cookies,
+                       impersonate=IMPERSONATE_MOBILE)
         if len(r2.text) > len(r.text):
             r = r2
         if len(r.text) >= 100_000:
@@ -247,12 +245,9 @@ def get_location_about(user_id: str, cookies: dict | None = None) -> dict:
         about_url(user_id),
         headers=BROWSER_HEADERS,
         cookies=cookies,
+        impersonate=IMPERSONATE_DESKTOP,
     )
     r.raise_for_status()
-    if _is_login_wall(r):
-        import run_log
-        run_log.log(f"🧰 login wall on desktop /about for {user_id} - fail fast")
-        raise ValueError(f"Login wall for {user_id!r} (profile requires authentication)")
     fields = _extract_fields(r.text)
 
     if not fields:
