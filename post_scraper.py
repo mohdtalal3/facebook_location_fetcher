@@ -677,7 +677,7 @@ def fetch_posts(limit=10, min_comments=0, batch_size=10, on_batch_complete=None,
             if not isinstance(block, dict):
                 continue
             
-            node = block.get("node", {})
+            node = block.get("node") or {}
             node_typename = node.get("__typename")
             
             # Check if this block has timeline edges
