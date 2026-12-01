@@ -693,7 +693,7 @@ def fetch_posts(limit=10, min_comments=0, batch_size=10, on_batch_complete=None,
             if not isinstance(item, dict):
                 continue
             
-            node = item.get('node', {})
+            node = item.get('node') or {}
             node_typename = node.get('__typename')
             
             # Collect Story nodes from multiple sources
@@ -707,7 +707,7 @@ def fetch_posts(limit=10, min_comments=0, batch_size=10, on_batch_complete=None,
             elif node_typename == 'Group':
                 edges = node.get('group_feed', {}).get('edges', [])
                 for edge in edges:
-                    edge_node = edge.get('node', {})
+                    edge_node = edge.get('node') or {}
                     if edge_node.get('__typename') == 'Story':
                         story_nodes.append(edge_node)
             

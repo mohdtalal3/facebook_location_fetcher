@@ -1,4 +1,5 @@
 import sys
+import traceback
 import os
 import json
 import time
@@ -613,6 +614,7 @@ class ScraperThread(QThread):
                 src["errors"] = 0
             except Exception as e:
                 self.log(f"[Source {src['idx']}] ❌ Fetch error: {e}")
+                run_log.log(f"❌ Fetch error: {e}\n{traceback.format_exc()}")
                 src["errors"] = src.get("errors", 0) + 1
                 posts = []
             return posts
