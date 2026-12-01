@@ -206,6 +206,37 @@ def set_location(user_id, location):
         _get_conn().commit()
 
 
+def _migrate_author_sources(conn, old_id, new_id):
+    """Re-key author_sources rows from a resolved pfbid to its numeric id.
+    If a numeric-keyed row already exists for the same source, the sightings
+    are added and the earliest first_seen kept."""
+    rows = conn.execute(
+        "SELECT source_id, sightings, first_seen, last_seen FROM author_sources WHERE user_id = ?",
+        (old_id,),
+    ).fetchall()
+    for source_id, sightings, first_seen, last_seen in rows:
+        existing = conn.execute(
+            "SELECT sightings, first_seen FROM author_sources WHERE user_id = ? AND source_id = ?",
+            (new_id, source_id),
+        ).fetchone()
+        if existing:
+            conn.execute(
+                "UPDATE author_sources SET sightings = sightings + ?, "
+                "first_seen = MIN(first_seen, ?), last_seen = MAX(last_seen, ?) "
+                "WHERE user_id = ? AND source_id = ?",
+                (sightings, first_seen, last_seen, new_id, source_id),
+            )
+            conn.execute(
+                "DELETE FROM author_sources WHERE user_id = ? AND source_id = ?",
+                (old_id, source_id),
+            )
+        else:
+            conn.execute(
+                "UPDATE author_sources SET user_id = ? WHERE user_id = ? AND source_id = ?",
+                (new_id, old_id, source_id),
+            )
+
+
 def merge_author(old_id, new_id, location=None):
     """Move old row's count into new_id's row (created if needed), coalescing
     name/gender/location, then delete the old row. Used when a pfbid key is
@@ -217,6 +248,8 @@ def merge_author(old_id, new_id, location=None):
             (old_id,),
         ).fetchone()
         if not old:
+            # no authors row, but junction rows may still need re-keying
+            _migrate_author_sources(conn, old_id, new_id)
             return
         conn.execute(
             """
@@ -238,6 +271,7 @@ def merge_author(old_id, new_id, location=None):
              "done" if location else "pending", old[4], old[3],
              datetime.now().isoformat(timespec="seconds")),
         )
+        _migrate_author_sources(conn, old_id, new_id)
         conn.execute("DELETE FROM authors WHERE user_id = ?", (old_id,))
         conn.commit()
 
