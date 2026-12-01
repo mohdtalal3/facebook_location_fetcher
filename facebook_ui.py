@@ -563,7 +563,8 @@ class ScraperThread(QThread):
             run_log.set_source(post_type, source_id)
             with comment_slots:
                 process_single_post_saved(post, post_type, cookies=self.cookies,
-                                          source_id=source_id, source_name=source_name)
+                                          source_id=source_id, source_name=source_name,
+                                          brand=self.params.get('brand'))
             with lock:
                 processed["n"] += 1
 
@@ -841,7 +842,17 @@ class FacebookScraperUI(QMainWindow):
         comment_layout.addWidget(self.group_max_hours)
         comment_layout.addStretch()
         input_layout.addLayout(comment_layout)
-        
+
+        # Brand tag (for per-brand exports)
+        brand_layout = QHBoxLayout()
+        brand_layout.addWidget(QLabel("Brand name (for exports):"))
+        self.brand_input = QLineEdit()
+        self.brand_input.setPlaceholderText("e.g. aldi, tj, costco")
+        self.brand_input.setToolTip("Tags all sources in this run with the brand - used to export per-brand CSVs.")
+        brand_layout.addWidget(self.brand_input)
+        brand_layout.addStretch()
+        input_layout.addLayout(brand_layout)
+
         layout.addWidget(input_group)
         
         # Scrape button
@@ -895,7 +906,8 @@ class FacebookScraperUI(QMainWindow):
         self.log(f"Starting group posts scraper for {len(urls)} group(s) (fetching {count} posts each{comment_filter_msg})...")
         params = {'urls': urls, 'count': count, 'min_comments': min_comments,
                   'resume': self.group_resume.isChecked(),
-                  'max_hours': self.group_max_hours.value()}
+                  'max_hours': self.group_max_hours.value(),
+                  'brand': self.brand_input.text().strip()}
         self.start_scraping("group_posts", params)
     
     def start_scraping(self, scraper_type, params):

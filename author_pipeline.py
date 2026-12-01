@@ -134,7 +134,7 @@ def _process_single_post(post, post_type, cookies):
     return counts
 
 
-def process_single_post_saved(post, post_type, cookies=None, source_id=None, source_name=None):
+def process_single_post_saved(post, post_type, cookies=None, source_id=None, source_name=None, brand=None):
     """Fetch one post's comments, count authors, save to DB immediately.
 
     Used by the parallel multi-group consumer pool, where each post is
@@ -142,17 +142,19 @@ def process_single_post_saved(post, post_type, cookies=None, source_id=None, sou
     lookups happen in the background filler).
 
     source_id/source_name: the group/page this post came from - recorded
-    in the source-tracking tables when provided."""
+    in the source-tracking tables when provided. brand: optional client
+    brand tag for per-brand exports."""
     counts = _process_single_post(post, post_type, cookies)
     if counts:
         author_db.upsert_author_counts(counts)
         if source_id:
-            author_db.upsert_source(source_id, post_type.replace("_post", ""), source_name)
+            author_db.upsert_source(source_id, post_type.replace("_post", ""), source_name,
+                                    brand=brand)
             author_db.record_author_sources(counts, source_id)
     return counts
 
 
-def process_post_batch(batch_posts, post_type, cookies=None, source_id=None, source_name=None):
+def process_post_batch(batch_posts, post_type, cookies=None, source_id=None, source_name=None, brand=None):
     """Process one batch of posts: fetch comments (COMMENT_WORKERS posts in
     parallel), count authors, save to DB.
 
@@ -179,7 +181,8 @@ def process_post_batch(batch_posts, post_type, cookies=None, source_id=None, sou
     saved = _save_counts(merged, cookies)
 
     if source_id:
-        author_db.upsert_source(source_id, post_type.replace("_post", ""), source_name)
+        author_db.upsert_source(source_id, post_type.replace("_post", ""), source_name,
+                                brand=brand)
         author_db.record_author_sources(merged, source_id)
 
     total_comments = sum(v["count"] for v in saved.values())

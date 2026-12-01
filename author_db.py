@@ -66,9 +66,14 @@ def _get_conn():
                 source_id TEXT PRIMARY KEY,
                 type      TEXT,
                 name      TEXT,
-                url       TEXT
+                url       TEXT,
+                brand     TEXT
             )
         """)
+        # Migration: add brand column to pre-existing sources tables
+        scols = [r[1] for r in _conn.execute("PRAGMA table_info(sources)")]
+        if "brand" not in scols:
+            _conn.execute("ALTER TABLE sources ADD COLUMN brand TEXT")
         _conn.execute("""
             CREATE TABLE IF NOT EXISTS author_sources (
                 user_id    TEXT,
@@ -146,18 +151,20 @@ def get_numeric_for(pfbid):
     return row[0] if row else None
 
 
-def upsert_source(source_id, source_type, name=None, url=None):
-    """Register/update a scraped group or page."""
+def upsert_source(source_id, source_type, name=None, url=None, brand=None):
+    """Register/update a scraped group or page. brand tags the source with
+    a client brand (e.g. 'aldi', 'tj') for per-brand exports."""
     with _lock:
         _get_conn().execute(
             """
-            INSERT INTO sources (source_id, type, name, url) VALUES (?, ?, ?, ?)
+            INSERT INTO sources (source_id, type, name, url, brand) VALUES (?, ?, ?, ?, ?)
             ON CONFLICT(source_id) DO UPDATE SET
-                type = COALESCE(NULLIF(excluded.type, ''), sources.type),
-                name = COALESCE(NULLIF(excluded.name, ''), sources.name),
-                url  = COALESCE(NULLIF(excluded.url,  ''), sources.url)
+                type  = COALESCE(NULLIF(excluded.type,  ''), sources.type),
+                name  = COALESCE(NULLIF(excluded.name,  ''), sources.name),
+                url   = COALESCE(NULLIF(excluded.url,   ''), sources.url),
+                brand = COALESCE(NULLIF(excluded.brand, ''), sources.brand)
             """,
-            (str(source_id), source_type, name, url),
+            (str(source_id), source_type, name, url, brand),
         )
         _get_conn().commit()
 
