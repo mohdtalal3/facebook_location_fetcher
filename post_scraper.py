@@ -705,11 +705,8 @@ def fetch_posts(limit=10, min_comments=0, batch_size=10, on_batch_complete=None,
         
         # Process all collected Story nodes
         for node in story_nodes:
-            # Skip reels and video posts
-            if is_reel_or_video_post(node):
-                run_log.log(f"  ⏭️  Skipping reel/video post")
-                continue
-            
+            # NOTE: reels/videos are INCLUDED (client request) - no skip
+
             # Check comment count threshold
             comment_count = extract_comment_count(node)
             if min_comments > 0 and comment_count < min_comments:
