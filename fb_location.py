@@ -26,16 +26,7 @@ import re
 import sys
 import threading
 
-import requests
-
-# Browser-impersonating HTTP client: defeats TLS-fingerprint detection.
-# Falls back to plain requests if curl_cffi is not installed.
-try:
-    from curl_cffi import requests as curl_requests
-    _CURL_AVAILABLE = True
-except ImportError:
-    curl_requests = None
-    _CURL_AVAILABLE = False
+from curl_cffi import requests as curl_requests
 
 # impersonation targets (curl_cffi): paired with our User-Agents
 IMPERSONATE_DESKTOP = "chrome116"   # desktop Chrome — matches BROWSER_HEADERS
@@ -177,18 +168,13 @@ def _get_with_rate_limit(url, headers, cookies=None, attempts=2, impersonate=Non
     the request; if the response is a rate-limit reply, triggers the pause
     for the location stream and retries once after it clears.
 
-    Uses curl_cffi browser impersonation when available (defeats TLS
-    fingerprint detection), falling back to plain requests otherwise."""
+    Uses curl_cffi browser impersonation (defeats TLS fingerprint detection)."""
     import throttle
     for attempt in range(attempts):
         throttle.wait_if_paused("locations")
-        if _CURL_AVAILABLE:
-            r = curl_requests.get(url, headers=headers, cookies=cookies,
-                                  proxies=REQUESTS_PROXIES, timeout=30,
-                                  impersonate=impersonate)
-        else:
-            r = requests.get(url, headers=headers, cookies=cookies,
-                             proxies=REQUESTS_PROXIES, timeout=30)
+        r = curl_requests.get(url, headers=headers, cookies=cookies,
+                              proxies=REQUESTS_PROXIES, timeout=30,
+                              impersonate=impersonate)
         if throttle.is_rate_limited(r.text, r.status_code):
             throttle.trigger("locations")
             if attempt < attempts - 1:
