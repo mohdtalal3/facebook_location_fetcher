@@ -79,6 +79,16 @@ MOBILE_SPAN_LOCATION_RE = re.compile(
 # stub pages redirect via JS: window.location.replace("...&hpir=1...")
 JS_REDIRECT_RE = re.compile(r'window\.location\.replace\("((?:[^"\\]|\\.)*)"\)')
 
+# generic fallback: ANY Facebook location phrasing followed by a place-like
+# value, anywhere in the page - catches render variants the specific
+# attribute regexes miss. "Lives in/Current city/Moved to" -> current_city;
+# "From/Hometown/Home town" -> hometown.
+_PLACE = r"[A-Z][A-Za-z .'\u2019()-]+(?:,\s*[A-Z][A-Za-z .'\u2019()-]+)*"
+GENERIC_LOCATION_RE = re.compile(
+    r'(?:Lives in|Moved to|Current [Cc]ity|Hometown|Home [Tt]own|From)'
+    r'(?:[:>\s"]+|,\s*)(' + _PLACE + r')'
+)
+
 # numeric id from the mobile redirect URL:
 #   https://m.facebook.com/p/Sue-Nelson-61569914051064/?...
 #   https://m.facebook.com/profile.php?id=61569914051064
@@ -94,6 +104,23 @@ def _clean(s: str) -> str:
     return s.replace("\\/", "/").replace('\\"', '"').replace("\\\\", "\\")
 
 
+def _generic_location_scan(text: str) -> dict:
+    """Last-resort scan: find ANY 'keyword + place' phrasing anywhere in the
+    page (Lives in / From / Current city / Hometown / Moved to) and classify
+    it. Catches render variants the specific attribute regexes miss."""
+    fields = {}
+    for m in GENERIC_LOCATION_RE.finditer(text):
+        value = re.sub(r"\s+", " ", m.group(1)).strip()
+        keyword = m.group(0)[: m.start(1) - m.start(0)].lower()
+        if "from" in keyword or "hometown" in keyword or "home town" in keyword:
+            fields.setdefault("hometown", value)
+        else:
+            fields.setdefault("current_city", value)
+        if "current_city" in fields and "hometown" in fields:
+            break
+    return fields
+
+
 def _extract_fields(text: str) -> dict:
     """Pull current_city / hometown records out of the /about page HTML."""
     fields = {}
@@ -102,6 +129,8 @@ def _extract_fields(text: str) -> dict:
             fields.setdefault(ftype, _clean(value))
         if fields:
             break
+    if not fields:
+        fields = _generic_location_scan(text)
     return fields
 
 
@@ -132,6 +161,8 @@ def _extract_mobile_fields(html: str) -> dict:
         m = MOBILE_HEADER_CITY_RE.search(html) or MOBILE_SPAN_LOCATION_RE.search(html)
         if m:
             fields["current_city"] = re.sub(r"\s+", " ", m.group(1)).strip()
+    if not fields:
+        fields = _generic_location_scan(html)
     return fields
 
 
