@@ -847,7 +847,7 @@ class FacebookScraperUI(QMainWindow):
         brand_layout = QHBoxLayout()
         brand_layout.addWidget(QLabel("Brand name (for exports):"))
         self.brand_input = QLineEdit()
-        self.brand_input.setPlaceholderText("e.g. aldi, tj, costco")
+        self.brand_input.setPlaceholderText("one brand, e.g. aldi")
         self.brand_input.setToolTip("Tags all sources in this run with the brand - used to export per-brand CSVs.")
         brand_layout.addWidget(self.brand_input)
         brand_layout.addStretch()
