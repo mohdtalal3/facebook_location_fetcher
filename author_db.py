@@ -36,26 +36,63 @@ def _connect():
     _conn = psycopg2.connect(DB_CONNECTION, connect_timeout=15)
 
 
+def _reset_conn():
+    """Drop the shared connection (next call reconnects)."""
+    global _conn
+    with _lock:
+        try:
+            _conn.rollback()
+        except Exception:
+            pass
+        try:
+            _conn.close()
+        except Exception:
+            pass
+        _conn = None
+
+
 def _get_conn():
-    """Shared connection; pings and reconnects if it went stale (VM sleep)."""
+    """Shared connection with auto-heal:
+    - aborted transactions (a failed statement poisons the connection)
+      are rolled back automatically
+    - stale connections (VM sleep) are pinged and reconnected
+    - dead connections are replaced"""
     global _conn, _last_use
     with _lock:
-        if _conn is not None and time.time() - _last_use > 60:
+        if _conn is not None:
             try:
-                cur = _conn.cursor()
-                cur.execute("SELECT 1")
-                cur.close()
+                st = _conn.get_transaction_status()
+                if st == psycopg2.extensions.TRANSACTION_STATUS_INERROR:
+                    _conn.rollback()  # heal aborted transaction
+                if st == psycopg2.extensions.TRANSACTION_STATUS_UNKNOWN:
+                    raise RuntimeError("dead connection")
+                if time.time() - _last_use > 60:
+                    cur = _conn.cursor()
+                    cur.execute("SELECT 1")
+                    cur.close()
             except Exception:
-                try:
-                    _conn.close()
-                except Exception:
-                    pass
-                _conn = None
+                _reset_conn()
         if _conn is None:
             _connect()
             _init_schema()
         _last_use = time.time()
         return _conn
+
+
+def _retryable(fn):
+    """Retry a DB operation once on connection-level failures (dead/stale
+    connection): reconnect, then run again. Application errors (constraint
+    violations etc.) are NOT retried - they roll back and raise."""
+    def wrapper(*args, **kwargs):
+        try:
+            return fn(*args, **kwargs)
+        except (psycopg2.OperationalError, psycopg2.InterfaceError) as e:
+            import run_log
+            run_log.log(f"🗄️ DB connection lost ({str(e)[:60]}) - reconnecting and retrying once")
+            _reset_conn()
+            return fn(*args, **kwargs)
+    wrapper.__name__ = fn.__name__
+    return wrapper
 
 
 def _init_schema():
@@ -66,6 +103,7 @@ def _init_schema():
         _conn.commit()
 
 
+@_retryable
 def fetch_all(sql, params=None):
     """Helper for other modules (stats/export): run a SELECT, return rows."""
     with _lock:
@@ -80,6 +118,7 @@ def fetch_all(sql, params=None):
         return rows
 
 
+@_retryable
 def execute(sql, params=None):
     """Helper for other modules: run a write statement and commit."""
     with _lock:
@@ -93,20 +132,24 @@ def execute(sql, params=None):
         conn.commit()
 
 
+@_retryable
 def author_count():
     return fetch_all("SELECT COUNT(*) FROM authors")[0][0]
 
 
+@_retryable
 def known_user_ids():
     return {r[0] for r in fetch_all("SELECT user_id FROM authors")}
 
 
+@_retryable
 def authors_pending_pfbids():
     """Author ids still stored under a pfbid key AND never attempted."""
     return [r[0] for r in fetch_all(
         "SELECT user_id FROM authors WHERE user_id LIKE 'pfbid%' AND location IS NULL")]
 
 
+@_retryable
 def authors_pending_numeric():
     """Numeric-id authors whose location was never looked up (NULL = pending;
     empty string = attempted before and failed, not retried)."""
@@ -115,6 +158,7 @@ def authors_pending_numeric():
         "WHERE location IS NULL AND user_id NOT LIKE 'pfbid%'")]
 
 
+@_retryable
 def set_location(user_id, location):
     """Store a lookup outcome and update status accordingly:
     found -> done | nothing on a pfbid row -> pfbid_failed | nothing on a
@@ -142,12 +186,14 @@ def set_location(user_id, location):
         conn.commit()
 
 
+@_retryable
 def get_numeric_for(pfbid):
     """Return the remembered numeric id for a pfbid, or None."""
     rows = fetch_all("SELECT numeric_id FROM pfbid_map WHERE pfbid = %s", (pfbid,))
     return rows[0][0] if rows else None
 
 
+@_retryable
 def save_mapping(pfbid, numeric_id):
     """Remember a successful pfbid -> numeric conversion forever."""
     execute(
@@ -157,6 +203,7 @@ def save_mapping(pfbid, numeric_id):
     )
 
 
+@_retryable
 def upsert_source(source_id, source_type, name=None, url=None, brand=None):
     """Register/update a scraped group or page. brand tags the source with
     a client brand (e.g. 'aldi', 'tj') for per-brand exports."""
@@ -173,6 +220,7 @@ def upsert_source(source_id, source_type, name=None, url=None, brand=None):
     )
 
 
+@_retryable
 def record_author_sources(counts, source_id):
     """Record that each author in `counts` was seen in `source_id`.
     counts: {user_id: {..., "count": n}} - n = comments in this batch."""
@@ -226,6 +274,7 @@ def _migrate_author_sources(cur, old_id, new_id):
             )
 
 
+@_retryable
 def merge_author(old_id, new_id, location=None):
     """Move old row's count into new_id's row (created if needed), coalescing
     name/gender/location, then delete the old row. Used when a pfbid key is
@@ -271,6 +320,7 @@ def merge_author(old_id, new_id, location=None):
         conn.commit()
 
 
+@_retryable
 def upsert_author_counts(counts, locations=None):
     """Insert/update authors from one processed batch.
 
@@ -313,11 +363,13 @@ def upsert_author_counts(counts, locations=None):
         conn.commit()
 
 
+@_retryable
 def is_post_scraped(post_id):
     rows = fetch_all("SELECT 1 FROM scraped_posts WHERE post_id = %s", (str(post_id),))
     return len(rows) > 0
 
 
+@_retryable
 def mark_post_scraped(post_id, post_type):
     execute(
         "INSERT INTO scraped_posts (post_id, post_type, scraped_at) VALUES (%s, %s, %s) "
