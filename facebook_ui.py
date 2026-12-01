@@ -26,7 +26,6 @@ import single_post_image
 import comment_scraper
 from proxy_utils import select_proxy
 import run_log
-import location_filler
 
 
 # Set to True to re-enable downloading post images
@@ -1012,7 +1011,6 @@ def main():
     app.setStyle('Fusion')  # Modern style
     
     window = FacebookScraperUI()
-    location_filler.start_background()
     window.show()
     
     sys.exit(app.exec())
