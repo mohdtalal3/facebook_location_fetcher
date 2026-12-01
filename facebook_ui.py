@@ -588,60 +588,92 @@ class ScraperThread(QThread):
                                 "resume_next": self.params.get('resume', False)})
                 self.log(f"[Source {idx}] ✅ Page ID: {sid}")
 
-        def run_turn(src):
-            """One turn: fetch the next batch of 5 posts for this source and
-            scrape their comments (blocking). Returns posts fetched."""
+        def fetch_turn(src):
+            """One turn: fetch the next batch of 5 posts for this source
+            (comment processing happens later, for the whole wave).
+            Returns posts fetched."""
             src_id, src_type = src["id"], src["type"]
             run_log.set_source(src_type, src_id)
+            try:
+                if src_type == "group_post":
+                    posts = fetch_group_posts(5, min_comments, batch_size=5,
+                                              on_batch_complete=None,
+                                              resume=src.get("resume_next", True),
+                                              deadline=deadline,
+                                              group_id=src_id)
+                else:
+                    posts = fetch_page_posts(5, min_comments, batch_size=5,
+                                             on_batch_complete=None,
+                                             resume=src.get("resume_next", True),
+                                             deadline=deadline,
+                                             user_id=src_id)
+                src["resume_next"] = True  # cursor saved - later turns always resume
+                src["fetched"] += len(posts)
+                src["errors"] = 0
+            except Exception as e:
+                self.log(f"[Source {src['idx']}] ❌ Fetch error: {e}")
+                src["errors"] = src.get("errors", 0) + 1
+                posts = []
+            return posts
 
-            def process_batch(batch_posts, total_so_far, total_limit):
-                self.log(f"[Source {src['idx']}] 📦 Batch of {len(batch_posts)} posts -> scraping comments...")
-                name = (group_post_scraper_v2.GROUP_NAME if src_type == "group_post"
+        def scrape_wave_posts(wave_posts):
+            """Scrape comments for a whole wave's posts: COMMENT_WORKERS
+            workers, one per post (15 posts -> 15 workers fully used)."""
+            def one(item):
+                src, post = item
+                name = (group_post_scraper_v2.GROUP_NAME if src["type"] == "group_post"
                         else post_scraper.PAGE_NAME)
-                with ThreadPoolExecutor(max_workers=COMMENT_WORKERS) as pool:
-                    list(pool.map(lambda p: process_post(src_id, p, src_type, name), batch_posts))
-                self.log(f"[Source {src['idx']}] ✓ Batch done - passing turn")
+                process_post(src["id"], post, src["type"], name)
+            with ThreadPoolExecutor(max_workers=COMMENT_WORKERS) as pool:
+                list(pool.map(one, wave_posts))
 
-            if src_type == "group_post":
-                posts = fetch_group_posts(5, min_comments, batch_size=5,
-                                          on_batch_complete=process_batch,
-                                          resume=src.get("resume_next", True), deadline=deadline,
-                                          group_id=src_id)
-            else:
-                posts = fetch_page_posts(5, min_comments, batch_size=5,
-                                         on_batch_complete=process_batch,
-                                         resume=src.get("resume_next", True), deadline=deadline,
-                                         user_id=src_id)
-            src["fetched"] += len(posts)
-            src["resume_next"] = True  # cursor saved - later turns always resume
-            return len(posts)
-
-        # ROUND-ROBIN: cycle through sources; each turn = one 5-post batch.
-        # Only ONE feed stream is active at a time (gentle on Facebook);
-        # every source gets its turn in order, then we come back around.
+        # WAVE ROUND-ROBIN: WAVE_SIZE sources fetch their feeds in parallel
+        # (5 posts each = WAVE_SIZE*5 posts), then ALL of them go to the
+        # comment pool together; then the next sources take their turn,
+        # cycling until every source is done.
         pending = list(sources)
         while pending:
             if deadline and _time.time() > deadline:
                 self.log(f"\n⏱️ TIME LIMIT REACHED - scraping stopped. The location "
                          f"filler keeps running; resume later picks up from the saved cursors.")
                 break
-            for src in list(pending):
-                if deadline and _time.time() > deadline:
-                    break
+
+            # take the next wave from the rotation
+            wave = []
+            while len(wave) < WAVE_SIZE and pending:
+                src = pending.pop(0)
                 if count > 0 and src["fetched"] >= count:
                     self.log(f"[Source {src['idx']}] ✓ Reached {count} posts - source complete")
-                    pending.remove(src)
                     continue
-                self.log(f"[Source {src['idx']}] 🔁 Turn: fetching next 5 posts "
-                         f"({src['fetched']} done so far)...")
-                try:
-                    n = run_turn(src)
-                except Exception as e:
-                    self.log(f"[Source {src['idx']}] ❌ Error: {e}")
-                    n = 0
-                if n == 0:
+                if src.get("errors", 0) >= 3:
+                    self.log(f"[Source {src['idx']}] ❌ Dropped after 3 consecutive fetch errors")
+                    continue
+                wave.append(src)
+            if not wave:
+                break
+
+            self.log(f"🌊 Wave: sources {[s['idx'] for s in wave]} fetching 5 posts each...")
+            with ThreadPoolExecutor(max_workers=len(wave)) as pool:
+                fetched = list(pool.map(fetch_turn, wave))
+
+            wave_posts = []
+            for src, posts in zip(wave, fetched):
+                if posts:
+                    wave_posts.extend((src, p) for p in posts)
+
+            if wave_posts:
+                self.log(f"🌊 Wave result: {len(wave_posts)} posts -> comment pool "
+                         f"({COMMENT_WORKERS} workers)...")
+                scrape_wave_posts(wave_posts)
+
+            # re-append alive sources to the END of the rotation (round-robin)
+            for src, posts in zip(wave, fetched):
+                if count > 0 and src["fetched"] >= count:
+                    self.log(f"[Source {src['idx']}] ✓ Reached {count} posts - source complete")
+                elif not posts:
                     self.log(f"[Source {src['idx']}] ✅ Feed exhausted - source complete")
-                    pending.remove(src)
+                else:
+                    pending.append(src)
 
         time_up = deadline is not None and _time.time() > deadline
         self.finished_signal.emit(
