@@ -1,5 +1,6 @@
 import base64
 import os
+import time
 import requests
 import re
 from html import unescape
@@ -34,37 +35,38 @@ def extract_user_id_from_url(url, cookies=None):
             return user_id
     
     # If no ID in URL, fetch the page and search in HTML
+    # 3 attempts: transient degraded renders / login walls are common
     headers = {
         "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64)",
         "Accept-Language": "en-US,en;q=0.9"
     }
-    
-    try:
-        print(f"  No ID in URL, fetching page: {url}")
-        response = requests.get(url, headers=headers, cookies=cookies, proxies=PROXIES, timeout=20)
-        html = response.text
-        
-        # Try multiple patterns to find user ID in HTML
-        patterns = [
-            r'fb://profile/(\d+)',           # BEST signal
-            r'"profile_owner":"(\d+)"',
-            r'"userID":"(\d+)"',
-            r'owner_id=(\d+)'
-        ]
-        
-        for pattern in patterns:
-            match = re.search(pattern, html)
-            if match:
-                user_id = match.group(1)
-                print(f"  ✅ Found User ID: {user_id}")
-                return user_id
-        
-        print("  ❌ User ID not found (profile may be private or login wall)")
-        return None
-    
-    except Exception as e:
-        print(f"  ❌ Error fetching URL: {e}")
-        return None
+    patterns = [
+        r'fb://profile/(\d+)',           # BEST signal
+        r'"profile_owner":"(\d+)"',
+        r'"userID":"(\d+)"',
+        r'owner_id=(\d+)'
+    ]
+
+    for attempt in range(1, 4):
+        try:
+            print(f"  No ID in URL, fetching page (attempt {attempt}/3): {url}")
+            response = requests.get(url, headers=headers, cookies=cookies, proxies=PROXIES, timeout=20)
+            html = response.text
+
+            for pattern in patterns:
+                match = re.search(pattern, html)
+                if match:
+                    user_id = match.group(1)
+                    print(f"  ✅ Found User ID: {user_id}")
+                    return user_id
+            print(f"  ⚠️ User ID not found (attempt {attempt}/3)")
+        except Exception as e:
+            print(f"  ⚠️ Attempt {attempt}/3 error fetching URL: {e}")
+        if attempt < 3:
+            time.sleep(3)
+
+    print("  ❌ User ID not found after 3 attempts (profile may be private or login wall)")
+    return None
 
 
 def extract_group_id_from_url(url, cookies=None):
@@ -84,37 +86,38 @@ def extract_group_id_from_url(url, cookies=None):
             return group_id
     
     # If no ID in URL, fetch the page and search in HTML
+    # 3 attempts: transient degraded renders / login walls are common
     headers = {
         "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64)",
         "Accept-Language": "en-US,en;q=0.9"
     }
-    
-    try:
-        print(f"  No ID in URL, fetching group page: {url}")
-        response = requests.get(url, headers=headers, cookies=cookies, proxies=PROXIES, timeout=20)
-        html = response.text
-        
-        # Try multiple patterns to find group ID in HTML
-        patterns = [
-            r'fb://group/(\d+)',              # BEST signal
-            r'fb://group/\?id=(\d+)',         # iOS URL format
-            r'"group_id":"(\d+)"',
-            r'"groupID":"(\d+)"'
-        ]
-        
-        for pattern in patterns:
-            match = re.search(pattern, html)
-            if match:
-                group_id = match.group(1)
-                print(f"  ✅ Found Group ID: {group_id}")
-                return group_id
-        
-        print("  ❌ Group ID not found (group may be private or login wall)")
-        return None
-    
-    except Exception as e:
-        print(f"  ❌ Error fetching URL: {e}")
-        return None
+    patterns = [
+        r'fb://group/(\d+)',              # BEST signal
+        r'fb://group/\?id=(\d+)',         # iOS URL format
+        r'"group_id":"(\d+)"',
+        r'"groupID":"(\d+)"'
+    ]
+
+    for attempt in range(1, 4):
+        try:
+            print(f"  No ID in URL, fetching group page (attempt {attempt}/3): {url}")
+            response = requests.get(url, headers=headers, cookies=cookies, proxies=PROXIES, timeout=20)
+            html = response.text
+
+            for pattern in patterns:
+                match = re.search(pattern, html)
+                if match:
+                    group_id = match.group(1)
+                    print(f"  ✅ Found Group ID: {group_id}")
+                    return group_id
+            print(f"  ⚠️ Group ID not found (attempt {attempt}/3)")
+        except Exception as e:
+            print(f"  ⚠️ Attempt {attempt}/3 error fetching URL: {e}")
+        if attempt < 3:
+            time.sleep(3)
+
+    print("  ❌ Group ID not found after 3 attempts (group may be private or login wall)")
+    return None
 
 
 def extract_post_id_from_url(url, cookies=None):
@@ -139,62 +142,67 @@ def extract_post_id_from_url(url, cookies=None):
         "Accept-Language": "en-US,en;q=0.9"
     }
     
-    try:
-        print(f"  No direct ID in URL, fetching post: {url}")
-        response = requests.get(url, headers=headers, cookies=cookies, proxies=PROXIES, timeout=20)
-        html = response.text
-        
-        post_id = None
-        
-        # Method 1: Try storyID (works with authenticated requests)
-        if cookies:
-            story_id_match = re.search(r'"storyID":"([^"]+)"', html)
-            if story_id_match:
-                story_id_encoded = story_id_match.group(1)
-                try:
-                    # Decode base64 storyID
-                    story_id_decoded = base64.b64decode(story_id_encoded).decode('utf-8')
-                    print(f"  📝 Decoded storyID: {story_id_decoded}")
-                    
-                    # Extract post ID (last segment after splitting by ':')
-                    # Format: S:_USER_ID:POST_ID:POST_ID or similar
-                    parts = story_id_decoded.split(':')
-                    if len(parts) >= 2:
-                        post_id = parts[-1]  # Last part is the post ID
-                        print(f"  ✅ Found Post ID from storyID: {post_id}")
-                        return post_id
-                except Exception as e:
-                    print(f"  ⚠️ Could not decode storyID: {e}")
-        
-        # Method 2: Extract og:url meta tag (fallback for unauthenticated or if storyID fails)
-        og_url_match = re.search(
-            r'<meta property="og:url" content="([^"]+)"',
-            html
-        )
-        
-        if og_url_match:
-            og_url = unescape(og_url_match.group(1))
-            
-            # Case 1: /posts/POST_ID/ (group posts) or /posts/.../POST_ID/ (user posts)
-            m = re.search(r'/posts/(?:[^/]+/)?(\d+)', og_url)
-            
-            # Case 2: permalink.php?story_fbid=POST_ID
-            if not m:
-                m = re.search(r'story_fbid=(\d+)', og_url)
-            
-            if m:
-                post_id = m.group(1)
-        
-        if post_id:
-            print(f"  ✅ Found Post ID from og:url: {post_id}")
-            return post_id
-        
-        print("  ❌ Post ID not found in URL")
-        return None
-    
-    except Exception as e:
-        print(f"  ❌ Error fetching URL: {e}")
-        return None
+    for attempt in range(1, 4):
+        try:
+            print(f"  No direct ID in URL, fetching post (attempt {attempt}/3): {url}")
+            response = requests.get(url, headers=headers, cookies=cookies, proxies=PROXIES, timeout=20)
+            html = response.text
+
+            post_id = None
+
+            # Method 1: Try storyID (works with authenticated requests)
+            if cookies:
+                story_id_match = re.search(r'"storyID":"([^"]+)"', html)
+                if story_id_match:
+                    story_id_encoded = story_id_match.group(1)
+                    try:
+                        # Decode base64 storyID
+                        story_id_decoded = base64.b64decode(story_id_encoded).decode('utf-8')
+                        print(f"  📝 Decoded storyID: {story_id_decoded}")
+
+                        # Extract post ID (last segment after splitting by ':')
+                        # Format: S:_USER_ID:POST_ID:POST_ID or similar
+                        parts = story_id_decoded.split(':')
+                        if len(parts) >= 2:
+                            post_id = parts[-1]  # Last part is the post ID
+                            print(f"  ✅ Found Post ID from storyID: {post_id}")
+                            return post_id
+                    except Exception as e:
+                        print(f"  ⚠️ Could not decode storyID: {e}")
+
+            # Method 2: Extract og:url meta tag (fallback for unauthenticated or if storyID fails)
+            og_url_match = re.search(
+                r'<meta property="og:url" content="([^"]+)"',
+                html
+            )
+
+            if og_url_match:
+                og_url = unescape(og_url_match.group(1))
+
+                # Case 1: /posts/POST_ID/ (group posts) or /posts/.../POST_ID/ (user posts)
+                m = re.search(r'/posts/(?:[^/]+/)?(\d+)', og_url)
+
+                # Case 2: permalink.php?story_fbid=POST_ID
+                if not m:
+                    m = re.search(r'story_fbid=(\d+)', og_url)
+
+                if m:
+                    post_id = m.group(1)
+
+            if post_id:
+                print(f"  ✅ Found Post ID from og:url: {post_id}")
+                return post_id
+
+            print(f"  ⚠️ Post ID not found (attempt {attempt}/3)")
+
+        except Exception as e:
+            print(f"  ⚠️ Attempt {attempt}/3 error fetching URL: {e}")
+
+        if attempt < 3:
+            time.sleep(3)
+
+    print("  ❌ Post ID not found after 3 attempts")
+    return None
 
 
 def display_menu():
