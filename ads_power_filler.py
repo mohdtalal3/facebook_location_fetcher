@@ -33,8 +33,9 @@ from fb_location import (_extract_mobile_fields, _extract_fields,
                          PFBID_REDIRECT_RE)
 
 API_BASE = os.getenv("ADSPOWER_API_BASE", "http://local.adspower.net:50325")
+API_KEY = os.getenv("ADS_POWER", "").strip()  # your .env key (optional)
 WAIT = float(os.getenv("ADSPOWER_WAIT", "2"))
-PROFILES_ENV = os.getenv("ADSPOWER_PROFILES", "").strip()
+PROFILES_ENV = os.getenv("ADSPOWER_PROFILES", "").strip() or os.getenv("PROFILE", "").strip()
 
 PAGE_LOAD_WAIT = 3  # seconds for the browser to render after driver.get
 
@@ -42,6 +43,8 @@ PAGE_LOAD_WAIT = 3  # seconds for the browser to render after driver.get
 # ---------------- AdsPower local API ----------------
 
 def _api(path, **params):
+    if API_KEY:
+        params["api_key"] = API_KEY
     r = requests.get(f"{API_BASE}{path}", params=params, timeout=30)
     return r.json()
 
