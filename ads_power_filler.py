@@ -25,6 +25,9 @@ import json
 import random
 
 import requests
+from dotenv import load_dotenv
+
+load_dotenv()  # load .env (ADS_POWER, PROFILE, DB_CONNECTION, ...)
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import author_db
