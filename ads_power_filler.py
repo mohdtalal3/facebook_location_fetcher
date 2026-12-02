@@ -95,14 +95,27 @@ def connect_selenium(start_data):
     return webdriver.Chrome(service=service, options=opts)
 
 
+def _raw_source(driver):
+    # view-source pages wrap the source in <pre>; textContent unescapes it
+    try:
+        from selenium.webdriver.common.by import By
+        pre = driver.find_element(By.TAG_NAME, "pre")
+        txt = pre.get_attribute("textContent")
+        if txt and len(txt) > 500:
+            return txt
+    except Exception:
+        pass
+    return driver.page_source
+
+
 # ---------------- lookups through the logged-in browser ----------------
 
 def lookup_pfbid(driver, pfbid):
     """Logged-in m.facebook.com/<pfbid>: redirect gives the numeric id,
     the page gives the location."""
-    driver.get(f"https://m.facebook.com/{pfbid}")
+    driver.get(f"view-source:https://m.facebook.com/{pfbid}")
     time.sleep(PAGE_LOAD_WAIT)
-    html = driver.page_source
+    html = _raw_source(driver)
     url = driver.current_url
 
     numeric = None
@@ -121,14 +134,14 @@ def lookup_pfbid(driver, pfbid):
 
 def lookup_numeric(driver, uid):
     """Logged-in www /about page -> location (richest source)."""
-    driver.get(f"https://www.facebook.com/profile.php?id={uid}&sk=about")
+    driver.get(f"view-source:https://www.facebook.com/profile.php?id={uid}&sk=about")
     time.sleep(PAGE_LOAD_WAIT)
-    fields = _extract_fields(driver.page_source)
+    fields = _extract_fields(_raw_source(driver))
     if not fields:
         # mobile fallback
-        driver.get(f"https://m.facebook.com/profile.php?id={uid}")
+        driver.get(f"view-source:https://m.facebook.com/profile.php?id={uid}")
         time.sleep(PAGE_LOAD_WAIT)
-        fields = _extract_mobile_fields(driver.page_source)
+        fields = _extract_mobile_fields(_raw_source(driver))
     return fields
 
 
