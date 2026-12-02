@@ -241,7 +241,44 @@ def run(limit=None, once=False):
         print("(continuous mode would restart the pass - use --once or Ctrl+C)")
 
 
+def test_single_id(author_id):
+    """Test lookup for ONE author id (pfbid or numeric) with the AdsPower browser."""
+    profiles = [p.strip() for p in PROFILES_ENV.split(",") if p.strip()]
+    if not profiles:
+        profiles = list_profiles()
+    if not profiles:
+        print("No AdsPower profiles found - is AdsPower running with the local API on?")
+        return
+    profile = profiles[0]
+    kind = "pfbid" if author_id.startswith("pfbid") else "numeric"
+    print(f"Testing {kind}: {author_id} with AdsPower profile {profile}...")
+
+    start_data = start_browser(profile)
+    driver = connect_selenium(start_data)
+    try:
+        if kind == "pfbid":
+            numeric, fields = lookup_pfbid(driver, author_id)
+            print(f"  numeric id : {numeric}")
+            print(f"  location   : {fields or 'NOT FOUND'}")
+            save_result("pfbid", author_id, numeric, fields)
+        else:
+            fields = lookup_numeric(driver, author_id)
+            print(f"  location   : {fields or 'NOT FOUND'}")
+            save_result("numeric", author_id, None, fields)
+    finally:
+        try:
+            driver.quit()
+        except Exception:
+            pass
+        stop_browser(profile)
+
+
 def main():
+    if "--id" in sys.argv:
+        idx = sys.argv.index("--id")
+        if idx + 1 < len(sys.argv):
+            test_single_id(sys.argv[idx + 1].strip())
+            return
     once = "--once" in sys.argv
     limit = None
     if "--limit" in sys.argv:
