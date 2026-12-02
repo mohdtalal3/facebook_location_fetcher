@@ -44,3 +44,6 @@ login.py
 
 # HAR captures (contain session data)
 *.har
+
+# Installed agent skills
+.agents/
