@@ -1,0 +1,241 @@
+"""AdsPower browser location filler (logged-in Tier 2).
+
+Processes authors the logged-out filler couldn't resolve - using AdsPower
+anti-detect browser profiles with Facebook accounts logged in:
+
+    - pfbid-keyed authors  -> m.facebook.com/<pfbid> (logged in redirects to
+                              the real profile) -> numeric id + location
+    - numeric authors      -> www /about page -> location
+    - updates Supabase: merge_author + save_mapping / set_location
+
+Setup (.env, optional - defaults shown):
+    ADSPOWER_API_BASE=http://local.adspower.net:50325
+    ADSPOWER_PROFILES=id1,id2,id3     # empty = auto-discover all profiles
+    ADSPOWER_WAIT=2                   # seconds between profile visits
+
+Usage:
+    python ads_power_filler.py            # continuous
+    python ads_power_filler.py --once     # single pass over the residual
+    python ads_power_filler.py --limit 500
+"""
+import os
+import sys
+import time
+import json
+import random
+
+import requests
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import author_db
+import run_log
+from fb_location import (_extract_mobile_fields, _extract_fields,
+                         PFBID_REDIRECT_RE)
+
+API_BASE = os.getenv("ADSPOWER_API_BASE", "http://local.adspower.net:50325")
+WAIT = float(os.getenv("ADSPOWER_WAIT", "2"))
+PROFILES_ENV = os.getenv("ADSPOWER_PROFILES", "").strip()
+
+PAGE_LOAD_WAIT = 3  # seconds for the browser to render after driver.get
+
+
+# ---------------- AdsPower local API ----------------
+
+def _api(path, **params):
+    r = requests.get(f"{API_BASE}{path}", params=params, timeout=30)
+    return r.json()
+
+
+def list_profiles():
+    """All AdsPower profile ids (paginated)."""
+    ids = []
+    page = 1
+    while True:
+        j = _api("/api/v1/user/list", page=page, page_size=100)
+        if j.get("code") != 0:
+            break
+        lst = (j.get("data") or {}).get("list") or []
+        if not lst:
+            break
+        ids.extend(p["user_id"] for p in lst)
+        if len(lst) < 100:
+            break
+        page += 1
+    return ids
+
+
+def start_browser(user_id):
+    j = _api("/api/v1/browser/start", user_id=user_id)
+    if j.get("code") != 0:
+        raise RuntimeError(f"AdsPower start failed: {j.get('msg')}")
+    return j["data"]
+
+
+def stop_browser(user_id):
+    try:
+        _api("/api/v1/browser/stop", user_id=user_id)
+    except Exception:
+        pass
+
+
+def connect_selenium(start_data):
+    from selenium import webdriver
+    from selenium.webdriver.chrome.service import Service
+    opts = webdriver.ChromeOptions()
+    ws = start_data.get("ws") or {}
+    addr = ws.get("selenium") or (start_data.get("debug_port") or "")
+    if addr and ":" not in addr:
+        addr = f"127.0.0.1:{addr}"
+    opts.add_experimental_option("debuggerAddress", addr)
+    webdriver_path = start_data.get("webdriver")
+    service = Service(executable_path=webdriver_path) if webdriver_path else Service()
+    return webdriver.Chrome(service=service, options=opts)
+
+
+# ---------------- lookups through the logged-in browser ----------------
+
+def lookup_pfbid(driver, pfbid):
+    """Logged-in m.facebook.com/<pfbid>: redirect gives the numeric id,
+    the page gives the location."""
+    driver.get(f"https://m.facebook.com/{pfbid}")
+    time.sleep(PAGE_LOAD_WAIT)
+    html = driver.page_source
+    url = driver.current_url
+
+    numeric = None
+    m = PFBID_REDIRECT_RE.search(url)
+    if m:
+        numeric = m.group(1) or m.group(2)
+    if not numeric:
+        m2 = (re.search(r'fb://profile/(\d+)', html)
+              or re.search(r'"userID":"(\d+)"', html))
+        if m2:
+            numeric = m2.group(1)
+
+    fields = _extract_mobile_fields(html)
+    return numeric, fields
+
+
+def lookup_numeric(driver, uid):
+    """Logged-in www /about page -> location (richest source)."""
+    driver.get(f"https://www.facebook.com/profile.php?id={uid}&sk=about")
+    time.sleep(PAGE_LOAD_WAIT)
+    fields = _extract_fields(driver.page_source)
+    if not fields:
+        # mobile fallback
+        driver.get(f"https://m.facebook.com/profile.php?id={uid}")
+        time.sleep(PAGE_LOAD_WAIT)
+        fields = _extract_mobile_fields(driver.page_source)
+    return fields
+
+
+# ---------------- DB updates ----------------
+
+def save_result(kind, key, numeric, fields):
+    loc = (fields.get("current_city") or fields.get("hometown") or "") if fields else ""
+    if kind == "pfbid":
+        if numeric:
+            author_db.save_mapping(key, numeric)
+            author_db.merge_author(key, numeric, loc or None)
+            run_log.log(f"🌐 Resolved {key[:25]}... -> {numeric}" + (f" | {loc}" if loc else ""))
+        else:
+            author_db.set_location(key, loc)  # loc may be '' -> pfbid_failed
+            if not loc:
+                run_log.log(f"🌐 {key[:25]}... -> no numeric id, no location")
+    else:
+        author_db.set_location(key, loc)
+        if loc:
+            run_log.log(f"🌐 Location set for {key}: {loc}")
+
+
+# ---------------- main ----------------
+
+def build_work_list():
+    """Everything the logged-out path couldn't finish: pfbid-keyed rows
+    (pending or failed) + numeric rows (pending or no_location)."""
+    work = []
+    for (uid,) in author_db.fetch_all(
+            "SELECT user_id FROM authors WHERE user_id LIKE 'pfbid%' "
+            "AND (location IS NULL OR location = '') ORDER BY comment_count DESC"):
+        work.append(("pfbid", uid))
+    for (uid,) in author_db.fetch_all(
+            "SELECT user_id FROM authors WHERE user_id NOT LIKE 'pfbid%' "
+            "AND (location IS NULL OR location = '') ORDER BY comment_count DESC"):
+        work.append(("numeric", uid))
+    return work
+
+
+def run(limit=None, once=False):
+    profiles = [p.strip() for p in PROFILES_ENV.split(",") if p.strip()]
+    if not profiles:
+        profiles = list_profiles()
+    if not profiles:
+        print("No AdsPower profiles found - is AdsPower running with the local API on?")
+        return
+
+    work = build_work_list()
+    if limit:
+        work = work[:limit]
+    print(f"AdsPower filler: {len(work)} authors to process, "
+          f"{len(profiles)} browser profile(s) rotating")
+
+    driver = None
+    current_profile = None
+    done = 0
+
+    try:
+        for kind, key in work:
+            # rotate profiles
+            profile = profiles[done % len(profiles)]
+            if profile != current_profile:
+                if current_profile:
+                    stop_browser(current_profile)
+                print(f"🌐 Starting AdsPower profile {profile}...")
+                start_data = start_browser(profile)
+                if driver:
+                    try:
+                        driver.quit()
+                    except Exception:
+                        pass
+                driver = connect_selenium(start_data)
+                current_profile = profile
+                time.sleep(2)
+
+            # lookup + DB update
+            if kind == "pfbid":
+                numeric, fields = lookup_pfbid(driver, key)
+                save_result("pfbid", key, numeric, fields)
+            else:
+                fields = lookup_numeric(driver, key)
+                save_result("numeric", key, None, fields)
+
+            done += 1
+            time.sleep(WAIT + random.uniform(0, 1))  # pace: 2s + jitter
+    finally:
+        if driver:
+            try:
+                driver.quit()
+            except Exception:
+                pass
+        if current_profile:
+            stop_browser(current_profile)
+
+    print(f"\nDone: {done} authors processed this run.")
+    if not once:
+        print("(continuous mode would restart the pass - use --once or Ctrl+C)")
+
+
+def main():
+    once = "--once" in sys.argv
+    limit = None
+    if "--limit" in sys.argv:
+        idx = sys.argv.index("--limit")
+        if idx + 1 < len(sys.argv):
+            limit = int(sys.argv[idx + 1])
+    run(limit=limit, once=once)
+    if not once:
+        print("Pass complete. Run again for newly added authors, or schedule this script.")
+
+
+if __name__ == "__main__":
+    main()
