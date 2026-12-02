@@ -300,13 +300,13 @@ def merge_author(old_id, new_id, location=None):
                                  last_comment_date, comment_count, updated_at)
             VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s)
             ON CONFLICT (user_id) DO UPDATE SET
-                comment_count = comment_count + EXCLUDED.comment_count,
+                comment_count = authors.comment_count + EXCLUDED.comment_count,
                 first_name = COALESCE(authors.first_name, EXCLUDED.first_name),
                 last_name  = COALESCE(authors.last_name,  EXCLUDED.last_name),
                 gender     = COALESCE(authors.gender,     EXCLUDED.gender),
                 location   = COALESCE(NULLIF(EXCLUDED.location, ''), authors.location),
                 status     = CASE WHEN EXCLUDED.location IS NOT NULL AND EXCLUDED.location != ''
-                                      THEN 'done' ELSE status END,
+                                      THEN 'done' ELSE authors.status END,
                 last_comment_date = GREATEST(authors.last_comment_date, EXCLUDED.last_comment_date),
                 updated_at = EXCLUDED.updated_at
             """,

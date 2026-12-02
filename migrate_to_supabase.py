@@ -95,8 +95,8 @@ def main():
             INSERT INTO author_sources (user_id, source_id, first_seen, last_seen, sightings)
             VALUES %s
             ON CONFLICT (user_id, source_id) DO UPDATE SET
-                first_seen = LEAST(first_seen, EXCLUDED.first_seen),
-                last_seen  = GREATEST(last_seen, EXCLUDED.last_seen),
+                first_seen = LEAST(author_sources.first_seen, EXCLUDED.first_seen),
+                last_seen  = GREATEST(author_sources.last_seen, EXCLUDED.last_seen),
                 sightings  = author_sources.sightings + EXCLUDED.sightings
         """, rows)
         conn.commit()

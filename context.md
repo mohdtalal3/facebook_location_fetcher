@@ -1,0 +1,221 @@
+# CONTEXT MAP — Facebook Author Location Scraper
+
+> Give this file to a new session. It points to everything + contains the
+> knowledge that exists nowhere else in the code.
+
+## HOW TO USE THIS FILE
+
+- Start: read the FILE MAP below → open the pointed files for details
+- Database structure → `schema.sql` (the source of truth for tables/indexes)
+- Secrets/connections → `.env` (gitignored, never commit)
+- This file also contains DECISIONS and GOTCHAS that are written nowhere else
+
+## PROJECT IN ONE LINE
+
+Scrapes Facebook group/page posts + comments → builds a Supabase (Postgres)
+database of comment AUTHORS (numeric FB id, name, gender, location, status,
+last comment date, comment count, source origin) → per-brand CSV exports
+for the client. Multi-VM: different VMs scrape different brands (aldi, tj,
+costco...) into ONE central database.
+
+## FILE MAP (what to read for what)
+
+| file | read it for |
+|---|---|
+| `schema.sql` | **DB structure source of truth**: all tables, columns, indexes. Applied automatically on first connect |
+| `author_db.py` | ALL database functions (Postgres/Supabase via psycopg2). Same signatures as the old SQLite layer. Auto-heal: aborted tx rollback, stale ping, dead reconnect, @_retryable on every op |
+| `author_pipeline.py` | Comment → author processing: `_aggregate` (counts + max created_time), `process_single_post_saved` (per-post, GUI path), `process_post_batch` (batch, CLI path). COMMENT_WORKERS=15 |
+| `comment_scraper.py` | GraphQL comment/reply fetching + parsing (`collect_comments`, `fetch_replies`). Extracts author id/name/gender, created_time. `retry_request`: proxy rotation + "comments" throttle stream |
+| `group_post_scraper_v2.py` | Group feed pagination. `fetch_posts(limit, min_comments, batch_size, on_batch_complete, resume, max_hours, deadline, group_id)`. Null-node guards. Reels INCLUDED |
+| `post_scraper.py` | Page feed pagination. Same signature + `user_id` param |
+| `fb_location.py` | Location lookups: curl_cffi impersonation (chrome116/safari15_5), desktop /about + mobile fallback, JS-redirect following, degraded-render retries, generic keyword scan. All extraction regexes live here |
+| `location_filler.py` | Logged-out filler (Tier 1): drains pending authors, 5 workers/pass, 20s interval. Standalone: `python location_filler.py` |
+| `ads_power_filler.py` | **Logged-in browser filler (Tier 2)**: AdsPower local API → Selenium (view-source navigation) → resolves EVERYTHING logged-out couldn't. Flags: --id, --limit, --once |
+| `throttle.py` | Per-stream rate-limit pauses: feed / comments / locations (2 min, independent) |
+| `facebook_ui.py` | GUI. Wave scheduler in `scrape_group_posts` (WAVE_SIZE=3). Brand field. Simple Post tab |
+| `main.py` | CLI menu + `extract_group_id/user_id/post_id_from_url` (3-attempt retry each) |
+| `cursor_store.py` | Pagination cursors — LOCAL per-VM file `cursors.json` (NOT in Supabase, by design) |
+| `run_log.py` | Per-source log files (logs/group_<id>.log etc.), thread-local, file-only |
+| `proxy_utils.py` | Proxy config: rotating (dataimpulse) / static (cookie mode). `refresh_proxy` |
+| `export_csv.py` | Per-brand CSV: `--brand aldi`. Final numeric rows only |
+| `stats.py` | 5-line DB stats |
+| `migrate_to_supabase.py` | ONE-TIME SQLite → Supabase data migration |
+| `single_post_image.py` | Simple-post image fetch (used by Simple Post tab) |
+| `data.txt` | User's notes: ALDI brand URLs (13 groups + 2 pages) |
+| `.agents/skills/` | Installed Supabase skills (gitignored): postgres best practices + platform guide |
+
+## DATABASE (Supabase — session pooler)
+
+Connection: `.env` → `DB_CONNECTION` (session pooler string — direct
+db.<ref>.supabase.co is IPv6-only and does NOT resolve; pooler required).
+One persistent connection per process, auto-healed (see author_db).
+
+### Tables (full DDL in schema.sql)
+
+```
+authors:        user_id (PK, numeric after conversion), first_name, last_name,
+                gender, location, status, last_comment_date, comment_count, updated_at
+sources:        source_id (PK), type (group/page), name, url, brand
+author_sources: (user_id, source_id) PK, first_seen, last_seen, sightings
+scraped_posts:  post_id (PK), post_type, scraped_at     ← dedup, prevents re-scraping
+pfbid_map:      pfbid (PK) → numeric_id                  ← repeat sightings = 0 requests
+```
+
+Indexes: PKs everywhere + partial `idx_authors_pending_location (WHERE location IS NULL)`
++ `idx_author_sources_source` + `idx_sources_brand`.
+
+### authors.status (lifecycle)
+- `pending`      → never checked (filler queue)
+- `done`         → location found
+- `no_location`  → checked, numeric ID, nothing public — FINAL, never retried
+- `pfbid_failed` → resolution login-walled — retryable (reset: set location=NULL)
+
+### location column states
+- NULL = never attempted → filler picks up
+- ''   = attempted, nothing found → never retried
+- text = found
+
+### Two count columns (both needed)
+- `authors.comment_count` = TOTAL lifetime activity (CSV sort key, client-facing)
+- `author_sources.sightings` = per-source breakdown
+- They diverge by design: failed pfbids keep the count but lose junction rows
+
+## KEY FLOWS
+
+### Scraping (GUI, wave scheduler in facebook_ui.scrape_group_posts)
+```
+URLs detected per type (group vs page) → source list
+🌊 Wave: WAVE_SIZE=3 sources fetch feeds in PARALLEL (5 posts each = 15)
+   → all 15 to the comment pool (15 workers) — BLOCKING
+   → next wave (next 3 sources) only after all 15 finish
+   → round-robin rotation until every source completes
+Sources drop out: count reached / feed exhausted / 3 fetch errors
+Global time limit stops everything; cursors saved per source per page
+```
+
+### Location filling (two tiers)
+```
+Tier 1: location_filler.py — logged-out, free, no account risk
+        → new pending authors (resolves the majority)
+Tier 2: ads_power_filler.py — AdsPower + Selenium, LOGGED-IN account
+        → pfbid_failed + no_location residual (login walls Tier 1 can't pass)
+        → view-source navigation (raw HTML, no render)
+        → paced: 2s + jitter per visit
+```
+
+### pfbid → numeric conversion
+```
+pfbid row → resolved (mobile redirect gives numeric id; location if present)
+  → authors row re-keyed to numeric (pfbid row deleted)
+  → author_sources junction rows re-keyed (sightings merged)
+  → pfbid_map saves mapping (repeat sightings = 0 requests)
+Failed → status pfbid_failed, junction rows DELETED (waste removal)
+```
+
+## .ENV VARIABLES (gitignored — never commit)
+
+```
+DB_CONNECTION        Supabase session pooler string (postgresql://postgres.<ref>:pw@aws-0-<region>.pooler.supabase.com:5432/postgres)
+ROTATING_PROXY       dataimpulse rotating proxy (no country pin)
+STATIC_PROXY         static proxy (cookie mode only; country pin as needed)
+SUPABASE_URL/KEYS    REST client creds (NOT used by the data layer — raw Postgres is)
+ADS_POWER            AdsPower API key (browser filler)
+PROFILE              AdsPower profile id (browser filler)
+ADSPOWER_API_BASE    http://local.adspower.net:50325
+ADSPOWER_WAIT        seconds between browser visits (default 2)
+```
+
+## COMMANDS
+
+```
+python facebook_ui.py                 GUI (scraping)
+python location_filler.py             logged-out filler (continuous; --once = single pass)
+python ads_power_filler.py            logged-in browser filler (continuous)
+python ads_power_filler.py --id <id>  test ONE author (pfbid or numeric)
+python ads_power_filler.py --limit 50 --once
+python export_csv.py --brand aldi     per-brand CSV
+python export_csv.py out.csv          all brands
+python stats.py                       5-line DB stats
+python migrate_to_supabase.py fb_authors.db   one-time SQLite migration
+```
+
+## DECISIONS & GOTCHAS (written nowhere else)
+
+1. Batch size 5 posts/comment cycle; 15 comment workers (global semaphore cap)
+2. Reels/videos INCLUDED (no skip) — client request
+3. Comment text NEVER saved — only counts + author identity
+4. Counts accumulate across runs; scraped_posts dedup prevents inflation
+5. last_comment_date = FB's created_time, GREATEST() so it never regresses
+6. Failed pfbids: authors row STAYS (prevents re-lookup), junction rows DELETED
+7. Cursors: LOCAL per-VM — each VM tracks its own rotation (user decision)
+8. Empty feed page = NO cursor exists (FB protocol: cursor lives in the response)
+   → stop; resume retries from the last good cursor
+9. Null-node responses: guarded with `.get('node') or {}` in BOTH scrapers —
+   cursor still captured from page_info, pagination continues
+10. Rate limits: per-stream 2-min pauses (feed/comments/locations INDEPENDENT —
+    comments kept working while feed was throttled, observed in logs)
+11. ID extraction (group/page/post): 3 attempts, 3s delays — mandatory for flow
+12. curl_cffi impersonation fixed TLS-fingerprint degraded renders
+    (was 2/5-3/5 success, now 5/5)
+13. Generic keyword scan = final extraction fallback (Lives in/From/Current city/
+    Hometown/Moved to + place) — no false positives on 6 known no-location profiles
+14. view-source: navigation in ads_power_filler = lighter raw-source lookups
+    (user's idea); source text unescaped from the <pre> wrapper
+15. Filler split from GUI: runs as an independent process (user decision)
+16. Supabase API client NOT used for the data layer — raw Postgres because:
+    atomic count accumulation (API read-modify-write = race conditions between
+    VMs), bulk upserts (1 statement vs 150 HTTP calls), DDL, joins, transactions
+17. Session pooler (not transaction pooler): few long-lived connections fit
+    session mode; switch = port 5432 → 6543 if ever scaling to many VMs
+18. HAR files contain session cookies — gitignored, never commit
+19. psycopg2 gotcha: never pass empty-tuple params with literal % in SQL
+    (LIKE 'fresh_p%' breaks interpolation) — helpers skip params when None
+20. Postgres ON CONFLICT: qualify existing-row refs with the table name
+    (authors.col) — unqualified refs are AmbiguousColumn errors.
+    BIT US Dec 2026: merge_author had THREE bare refs (comment_count,
+    status in CASE, and the count) — silent since the empty-DB days
+    (DO UPDATE never ran), exploded after the 37k migration landed
+    (every repeat author hit the conflict path → 42702 error storm,
+    merges silently lost). Fixed + conflict-path verified with a
+    rolled-back test. migrate_to_supabase.py author_sources upsert
+    had the same bug (LEAST/GREATEST bare refs) — also fixed.
+    RESTART any running filler/scraper VM after pulling this fix.
+
+## KNOWN LIMITATIONS
+
+- Logged-out lookups hit login walls / degraded renders (IP-reputation flakiness)
+  → Tier 2 (AdsPower) covers the residual; user is building this path
+- last_comment_date = latest comment on SCRAPED posts only (not all of FB)
+- Likers: logged-out tooltip = preview only (~6-10 names, pfbid ids);
+  full list is login-gated (needs fresh cookies)
+- Sharers: available logged-out via tooltip (doc 9843821265734688) — NOT yet integrated
+- Supabase free tier: 500MB — Pro ($25/mo, 8GB) needed for 1M+ authors per brand
+- Old SQLite rows (pre-feature) have NULL last_comment_date/status — they
+  backfill when authors are re-encountered in new scrapes
+
+## SUPABASE GRAPHQL ENDPOINTS (reference)
+
+- Reaction tooltip (likers preview, logged-out OK): doc 26417294487963485
+  variables: {feedbackTargetID: base64("feedback:<pfbid>"), reactionID: "1678524932434102"}
+- Shares tooltip (sharers w/ NUMERIC ids, logged-out OK): doc 9843821265734688
+  variables: {feedbackTargetID: base64("feedback:<pfbid>")}
+- Full likers dialog (COOKIES REQUIRED — fresh session): doc 29771866012403077
+  variables: {count: 10, cursor, feedbackTargetID, id, nameQuery: null,
+              reactionID: null, scale: 2}
+- Logged-out reactor dialog → "Unauthorized logged out query" (code 1675002) — hard block
+- Rate limit reply: {"errors":[{"message":"Rate limit exceeded","code":1675004}]}
+- Logged-out GraphQL block: code 1675002 "Unauthorized logged out query"
+
+## CURRENT STATE (as of this file's writing)
+
+- Supabase layer: LIVE and verified (schema, round-trip, accumulation, statuses,
+  brand export, cursors, auto-heal — all tested green)
+- Local SQLite: deleted (was test data). Real 37k-row SQLite lives on the
+  server — run migrate_to_supabase.py THERE once
+- ads_power_filler.py: built, needs live testing on the AdsPower VM (--id test)
+- Server DB was emptied by user request — fresh start for branded scraping
+- Migration HAS since run: 35.8k authors + 14 sources live in Supabase
+- Client dashboard: dashboard/ folder (Flask, read-only, password-gated).
+  Run `python3 app.py` there → localhost:5001. Reuses author_db but skips
+  schema init (its ALTER TABLE locks stall against live scraper writes)
+  and commits after every SELECT (no idle-in-transaction sessions)
