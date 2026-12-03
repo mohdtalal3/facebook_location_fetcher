@@ -941,15 +941,10 @@ class FacebookScraperUI(QMainWindow):
         comment_filter_msg = f" with min {min_comments} comments" if min_comments > 0 else ""
         self.log(f"Starting group posts scraper for {len(urls)} group(s) (fetching {count} posts each{comment_filter_msg})...")
         brand = self.brand_input.text().strip()
-        if not brand:
-            self.show_error("Brand name is required (doc_ids are configured per brand in .env)")
-            return
-        brand_key = re.sub(r"[^A-Z0-9]+", "_", brand.upper()).strip("_")
-        group_doc = os.getenv(f"DOC_GROUP_{brand_key}", "").strip()
-        page_doc = os.getenv(f"DOC_PAGE_{brand_key}", "").strip()
+        group_doc = os.getenv("DOC_GROUP", "").strip()
+        page_doc = os.getenv("DOC_PAGE", "").strip()
         if not group_doc or not page_doc:
-            self.show_error(f"No doc_ids configured for brand '{brand}' - add "
-                            f"DOC_GROUP_{brand_key} and DOC_PAGE_{brand_key} to .env")
+            self.show_error("Add DOC_GROUP and DOC_PAGE to .env (no fallback)")
             return
         params = {'urls': urls, 'count': count, 'min_comments': min_comments,
                   'resume': self.group_resume.isChecked(),
