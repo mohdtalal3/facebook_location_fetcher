@@ -157,6 +157,10 @@ def save_result(kind, key, numeric, fields):
         if numeric:
             author_db.save_mapping(key, numeric)
             author_db.merge_author(key, numeric, loc or None)
+            if not loc:
+                # the logged-in browser saw the FULL profile - no location
+                # is the final answer (no further lookup can find one)
+                author_db.set_location(numeric, "")
             run_log.log(f"🌐 Resolved {key[:25]}... -> {numeric}" + (f" | {loc}" if loc else ""))
         else:
             author_db.set_location(key, loc)  # loc may be '' -> pfbid_failed
