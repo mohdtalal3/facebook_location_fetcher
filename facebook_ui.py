@@ -944,8 +944,9 @@ class FacebookScraperUI(QMainWindow):
         if not brand:
             self.show_error("Brand name is required (doc_ids are configured per brand in .env)")
             return
-        group_doc = os.getenv(f"DOC_GROUP_{brand.upper()}", "").strip()
-        page_doc = os.getenv(f"DOC_PAGE_{brand.upper()}", "").strip()
+        brand_key = re.sub(r"[^A-Z0-9]+", "_", brand.upper()).strip("_")
+        group_doc = os.getenv(f"DOC_GROUP_{brand_key}", "").strip()
+        page_doc = os.getenv(f"DOC_PAGE_{brand_key}", "").strip()
         if not group_doc or not page_doc:
             self.show_error(f"No doc_ids configured for brand '{brand}' - add "
                             f"DOC_GROUP_{brand.upper()} and DOC_PAGE_{brand.upper()} to .env")
