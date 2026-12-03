@@ -134,7 +134,7 @@ def _process_single_post(post, post_type, cookies):
     return counts
 
 
-def process_single_post_saved(post, post_type, cookies=None, source_id=None, source_name=None, brand=None):
+def process_single_post_saved(post, post_type, cookies=None, source_id=None, source_name=None, brand=None, source_url=None):
     """Fetch one post's comments, count authors, save to DB immediately.
 
     Used by the parallel multi-group consumer pool, where each post is
@@ -149,7 +149,7 @@ def process_single_post_saved(post, post_type, cookies=None, source_id=None, sou
         author_db.upsert_author_counts(counts)
         if source_id:
             author_db.upsert_source(source_id, post_type.replace("_post", ""), source_name,
-                                    brand=brand)
+                                    url=source_url, brand=brand)
             author_db.record_author_sources(counts, source_id)
     return counts
 

@@ -506,7 +506,7 @@ def post_already_exists(post_id, base_folder, name_folder):
     return os.path.exists(post_file)
 
 
-def fetch_posts(limit=10, min_comments=0, batch_size=10, on_batch_complete=None, resume=False, max_hours=0, deadline=None, user_id=None, doc_id=None):
+def fetch_posts(limit=10, min_comments=0, batch_size=10, on_batch_complete=None, resume=False, max_hours=0, deadline=None, user_id=None, doc_id=None, name_out=None):
     """Fetch posts from Facebook page
 
     Args:
@@ -728,6 +728,8 @@ def fetch_posts(limit=10, min_comments=0, batch_size=10, on_batch_complete=None,
                 PAGE_NAME = extract_page_name(node)
                 if PAGE_NAME:
                     run_log.log(f"📂 Page name: {PAGE_NAME}")
+                    if name_out is not None:
+                        name_out["name"] = PAGE_NAME
             
             post_id = node.get("post_id")
             if not post_id:

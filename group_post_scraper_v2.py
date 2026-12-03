@@ -557,7 +557,7 @@ def extract_post_data(node, group_name=None):
     return post_data
 
 
-def fetch_posts(limit=10, min_comments=0, batch_size=10, on_batch_complete=None, resume=False, max_hours=0, deadline=None, group_id=None, doc_id=None):
+def fetch_posts(limit=10, min_comments=0, batch_size=10, on_batch_complete=None, resume=False, max_hours=0, deadline=None, group_id=None, doc_id=None, name_out=None):
     """Fetch posts from Facebook group
 
     Args:
@@ -736,6 +736,8 @@ def fetch_posts(limit=10, min_comments=0, batch_size=10, on_batch_complete=None,
                     GROUP_NAME = extract_group_name(story_node)
                     if GROUP_NAME:
                         run_log.log(f"📂 Group name: {GROUP_NAME}")
+                        if name_out is not None:
+                            name_out["name"] = GROUP_NAME
                 
                 # Check if post already exists
                 temp_post_id = story_node.get('post_id')

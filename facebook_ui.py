@@ -559,12 +559,13 @@ class ScraperThread(QThread):
         processed = {"n": 0}
         lock = _threading.Lock()
 
-        def process_post(source_id, post, post_type, source_name=None):
+        def process_post(source_id, post, post_type, source_name=None, source_url=None):
             run_log.set_source(post_type, source_id)
             with comment_slots:
                 process_single_post_saved(post, post_type, cookies=self.cookies,
                                           source_id=source_id, source_name=source_name,
-                                          brand=self.params.get('brand'))
+                                          brand=self.params.get('brand'),
+                                          source_url=source_url)
             with lock:
                 processed["n"] += 1
 
@@ -579,7 +580,7 @@ class ScraperThread(QThread):
                 sources.append({"idx": idx, "type": "group_post", "id": sid,
                                 "fetched": 0,
                                 "resume_next": self.params.get('resume', False),
-                                "doc_id": self.params.get('group_doc_id')})
+                                "doc_id": self.params.get('group_doc_id'), "url": url})
                 self.log(f"[Source {idx}] ✅ Group ID: {sid}")
                 group_post_scraper_v2.HEADERS["referer"] = f"https://www.facebook.com/groups/{sid}/"
             else:
@@ -590,7 +591,7 @@ class ScraperThread(QThread):
                 sources.append({"idx": idx, "type": "page_post", "id": sid,
                                 "fetched": 0,
                                 "resume_next": self.params.get('resume', False),
-                                "doc_id": self.params.get('page_doc_id')})
+                                "doc_id": self.params.get('page_doc_id'), "url": url})
                 self.log(f"[Source {idx}] ✅ Page ID: {sid}")
 
         def fetch_turn(src):
@@ -600,20 +601,25 @@ class ScraperThread(QThread):
             src_id, src_type = src["id"], src["type"]
             run_log.set_source(src_type, src_id)
             try:
+                nout = {}
                 if src_type == "group_post":
                     posts = fetch_group_posts(5, min_comments, batch_size=5,
                                               on_batch_complete=None,
                                               resume=src.get("resume_next", True),
                                               deadline=deadline,
                                               group_id=src_id,
-                                              doc_id=src.get("doc_id"))
+                                              doc_id=src.get("doc_id"),
+                                              name_out=nout)
                 else:
                     posts = fetch_page_posts(5, min_comments, batch_size=5,
                                              on_batch_complete=None,
                                              resume=src.get("resume_next", True),
                                              deadline=deadline,
                                              user_id=src_id,
-                                             doc_id=src.get("doc_id"))
+                                             doc_id=src.get("doc_id"),
+                                             name_out=nout)
+                if nout.get("name"):
+                    src["name"] = nout["name"]  # name captured during THIS source's fetch
                 src["resume_next"] = True  # cursor saved - later turns always resume
                 src["fetched"] += len(posts)
                 src["errors"] = 0
@@ -643,9 +649,8 @@ class ScraperThread(QThread):
                     if item is None:
                         return
                     src, post = item
-                    name = (group_post_scraper_v2.GROUP_NAME if src["type"] == "group_post"
-                            else post_scraper.PAGE_NAME)
-                    process_post(src["id"], post, src["type"], name)
+                    process_post(src["id"], post, src["type"],
+                                 src.get("name"), src.get("url"))
                 except Exception as e:
                     run_log.log(f"❌ Consumer error: {e}\n{traceback.format_exc()}")
                 finally:
