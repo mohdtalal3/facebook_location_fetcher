@@ -949,7 +949,7 @@ class FacebookScraperUI(QMainWindow):
         page_doc = os.getenv(f"DOC_PAGE_{brand_key}", "").strip()
         if not group_doc or not page_doc:
             self.show_error(f"No doc_ids configured for brand '{brand}' - add "
-                            f"DOC_GROUP_{brand.upper()} and DOC_PAGE_{brand.upper()} to .env")
+                            f"DOC_GROUP_{brand_key} and DOC_PAGE_{brand_key} to .env")
             return
         params = {'urls': urls, 'count': count, 'min_comments': min_comments,
                   'resume': self.group_resume.isChecked(),
