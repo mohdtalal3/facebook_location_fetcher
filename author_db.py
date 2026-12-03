@@ -25,7 +25,23 @@ DB_CONNECTION = os.getenv("DB_CONNECTION", "").strip()
 
 _conn = None
 _last_use = 0.0
+_defer = False  # True = skip commits (batch mode); commit_now() flushes
 _lock = threading.RLock()
+
+
+def set_defer_commits(flag):
+    """Batch mode: writes skip their commits; call commit_now() to flush."""
+    global _defer
+    _defer = flag
+
+
+def commit_now():
+    """Flush the deferred batch (one commit for everything since defer started)."""
+    global _defer
+    with _lock:
+        if _conn is not None:
+            _conn.commit()
+        _defer = False
 
 
 def _connect():
@@ -129,7 +145,8 @@ def execute(sql, params=None):
         else:
             cur.execute(sql)
         cur.close()
-        conn.commit()
+        if not _defer:
+            conn.commit()
 
 
 @_retryable
@@ -183,7 +200,8 @@ def set_location(user_id, location):
         if status == "pfbid_failed":
             cur.execute("DELETE FROM author_sources WHERE user_id = %s", (user_id,))
         cur.close()
-        conn.commit()
+        if not _defer:
+            conn.commit()
 
 
 @_retryable
@@ -238,7 +256,8 @@ def record_author_sources(counts, source_id):
                 sightings = author_sources.sightings + EXCLUDED.sightings
         """, rows)
         cur.close()
-        conn.commit()
+        if not _defer:
+            conn.commit()
 
 
 def _migrate_author_sources(cur, old_id, new_id):
@@ -291,7 +310,8 @@ def merge_author(old_id, new_id, location=None):
         if not old:
             # no authors row, but junction rows may still need re-keying
             _migrate_author_sources(cur, old_id, new_id)
-            conn.commit()
+            if not _defer:
+                conn.commit()
             cur.close()
             return
         cur.execute(
@@ -317,7 +337,8 @@ def merge_author(old_id, new_id, location=None):
         _migrate_author_sources(cur, old_id, new_id)
         cur.execute("DELETE FROM authors WHERE user_id = %s", (old_id,))
         cur.close()
-        conn.commit()
+        if not _defer:
+            conn.commit()
 
 
 @_retryable
@@ -360,7 +381,8 @@ def upsert_author_counts(counts, locations=None):
         """, rows,
             template="(%s, %s, %s, %s, %s, %s, %s, %s, 'pending')")
         cur.close()
-        conn.commit()
+        if not _defer:
+            conn.commit()
 
 
 @_retryable

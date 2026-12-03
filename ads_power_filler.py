@@ -42,6 +42,7 @@ WAIT = float(os.getenv("ADSPOWER_WAIT", "2"))
 PROFILES_ENV = os.getenv("ADSPOWER_PROFILES", "").strip() or os.getenv("PROFILE", "").strip()
 
 PAGE_LOAD_WAIT = 3  # seconds for the browser to render after driver.get
+BATCH_SIZE = 50     # DB writes are deferred and flushed together
 
 
 # ---------------- AdsPower local API ----------------
@@ -206,6 +207,7 @@ def run(limit=None, once=False):
     driver = None
     current_profile = None
     done = 0
+    batch_count = 0
 
     try:
         for kind, key in work:
@@ -225,17 +227,37 @@ def run(limit=None, once=False):
                 current_profile = profile
                 time.sleep(2)
 
-            # lookup + DB update
-            if kind == "pfbid":
-                numeric, fields = lookup_pfbid(driver, key)
-                save_result("pfbid", key, numeric, fields)
-            else:
-                fields = lookup_numeric(driver, key)
-                save_result("numeric", key, None, fields)
+            # lookup + DB update (writes deferred - flushed in batches)
+            try:
+                if kind == "pfbid":
+                    numeric, fields = lookup_pfbid(driver, key)
+                    author_db.set_defer_commits(True)
+                    save_result("pfbid", key, numeric, fields)
+                    author_db.set_defer_commits(False)
+                else:
+                    fields = lookup_numeric(driver, key)
+                    author_db.set_defer_commits(True)
+                    save_result("numeric", key, None, fields)
+                    author_db.set_defer_commits(False)
+                batch_count += 1
+            except KeyboardInterrupt:
+                raise
+            except Exception as e:
+                author_db.set_defer_commits(False)
+                author_db.commit_now()  # flush what we have so far
+                run_log.log(f"⚠️ {key[:25]}... lookup failed, skipped: {str(e)[:60]}")
 
             done += 1
+            if batch_count >= BATCH_SIZE:
+                author_db.commit_now()  # ONE commit for the whole batch
+                batch_count = 0
+                print(f"  💾 flushed batch of {BATCH_SIZE} to DB")
             time.sleep(WAIT + random.uniform(0, 1))  # pace: 2s + jitter
+    except KeyboardInterrupt:
+        print("\n⏹️ interrupted - flushing partial results...")
     finally:
+        author_db.set_defer_commits(False)
+        author_db.commit_now()  # flush whatever remains ("send what we have")
         if driver:
             try:
                 driver.quit()
