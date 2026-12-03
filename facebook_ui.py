@@ -601,31 +601,20 @@ class ScraperThread(QThread):
             src_id, src_type = src["id"], src["type"]
             run_log.set_source(src_type, src_id)
             try:
-                nout = {}
-                # reset the global so THIS source extracts its own name
-                # (the scraper only extracts when the global is empty)
-                if src_type == "group_post":
-                    group_post_scraper_v2.GROUP_NAME = None
-                else:
-                    post_scraper.PAGE_NAME = None
                 if src_type == "group_post":
                     posts = fetch_group_posts(5, min_comments, batch_size=5,
                                               on_batch_complete=None,
                                               resume=src.get("resume_next", True),
                                               deadline=deadline,
                                               group_id=src_id,
-                                              doc_id=src.get("doc_id"),
-                                              name_out=nout)
+                                              doc_id=src.get("doc_id"))
                 else:
                     posts = fetch_page_posts(5, min_comments, batch_size=5,
                                              on_batch_complete=None,
                                              resume=src.get("resume_next", True),
                                              deadline=deadline,
                                              user_id=src_id,
-                                             doc_id=src.get("doc_id"),
-                                             name_out=nout)
-                if nout.get("name"):
-                    src["name"] = nout["name"]  # name captured during THIS source's fetch
+                                             doc_id=src.get("doc_id"))
                 src["resume_next"] = True  # cursor saved - later turns always resume
                 src["fetched"] += len(posts)
                 src["errors"] = 0
@@ -656,7 +645,7 @@ class ScraperThread(QThread):
                         return
                     src, post = item
                     process_post(src["id"], post, src["type"],
-                                 src.get("name"), src.get("url"))
+                                 None, src.get("url"))
                 except Exception as e:
                     run_log.log(f"❌ Consumer error: {e}\n{traceback.format_exc()}")
                 finally:
