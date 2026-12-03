@@ -602,6 +602,12 @@ class ScraperThread(QThread):
             run_log.set_source(src_type, src_id)
             try:
                 nout = {}
+                # reset the global so THIS source extracts its own name
+                # (the scraper only extracts when the global is empty)
+                if src_type == "group_post":
+                    group_post_scraper_v2.GROUP_NAME = None
+                else:
+                    post_scraper.PAGE_NAME = None
                 if src_type == "group_post":
                     posts = fetch_group_posts(5, min_comments, batch_size=5,
                                               on_batch_complete=None,
