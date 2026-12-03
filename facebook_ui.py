@@ -533,6 +533,7 @@ class ScraperThread(QThread):
         """
         import time as _time
         import threading as _threading
+        import queue as _queue
         from concurrent.futures import ThreadPoolExecutor
         from author_pipeline import process_single_post_saved, COMMENT_WORKERS
 
@@ -619,22 +620,43 @@ class ScraperThread(QThread):
                 posts = []
             return posts
 
-        def scrape_wave_posts(wave_posts):
-            """Scrape comments for a whole wave's posts: COMMENT_WORKERS
-            workers, one per post (15 posts -> 15 workers fully used)."""
-            def one(item):
-                src, post = item
-                name = (group_post_scraper_v2.GROUP_NAME if src["type"] == "group_post"
-                        else post_scraper.PAGE_NAME)
-                process_post(src["id"], post, src["type"], name)
-            with ThreadPoolExecutor(max_workers=COMMENT_WORKERS) as pool:
-                list(pool.map(one, wave_posts))
+        # QUEUE DESIGN: bounded queue (15) + COMMENT_WORKERS persistent
+        # consumers. Feed fetcher: waves of WAVE_SIZE sources in parallel
+        # (5 posts each = 15 posts) -> enqueue. After each wave, waits until
+        # >=2 of its posts FINISH before fetching the next wave (the
+        # "2 finished" trigger) - so a 1000-comment post can never stall
+        # the rotation, and the feed pace self-matches comment speed.
+        post_queue = _queue.Queue(maxsize=15)
+        done_count = {"n": 0}
+        done_cond = _threading.Condition()
 
-        # WAVE ROUND-ROBIN: WAVE_SIZE sources fetch their feeds in parallel
-        # (5 posts each = WAVE_SIZE*5 posts), then ALL of them go to the
-        # comment pool together; then the next sources take their turn,
-        # cycling until every source is done.
+        def consumer():
+            """Persistent comment worker: one post at a time, saved to the
+            DB immediately when its comments finish."""
+            while True:
+                item = post_queue.get()
+                try:
+                    if item is None:
+                        return
+                    src, post = item
+                    name = (group_post_scraper_v2.GROUP_NAME if src["type"] == "group_post"
+                            else post_scraper.PAGE_NAME)
+                    process_post(src["id"], post, src["type"], name)
+                except Exception as e:
+                    run_log.log(f"❌ Consumer error: {e}\n{traceback.format_exc()}")
+                finally:
+                    with done_cond:
+                        done_count["n"] += 1
+                        done_cond.notify_all()
+                    post_queue.task_done()
+
+        consumers = [_threading.Thread(target=consumer, daemon=True)
+                     for _ in range(COMMENT_WORKERS)]
+        for t in consumers:
+            t.start()
+
         pending = list(sources)
+        target = 0  # done_count threshold for the "2 finished" trigger
         while pending:
             if deadline and _time.time() > deadline:
                 self.log(f"\n⏱️ TIME LIMIT REACHED - scraping stopped. The location "
@@ -659,17 +681,14 @@ class ScraperThread(QThread):
             with ThreadPoolExecutor(max_workers=len(wave)) as pool:
                 fetched = list(pool.map(fetch_turn, wave))
 
-            wave_posts = []
+            # enqueue (blocks if queue full - backpressure)
+            n_enqueued = 0
             for src, posts in zip(wave, fetched):
-                if posts:
-                    wave_posts.extend((src, p) for p in posts)
+                for p in posts:
+                    post_queue.put((src, p))
+                    n_enqueued += 1
 
-            if wave_posts:
-                self.log(f"🌊 Wave result: {len(wave_posts)} posts -> comment pool "
-                         f"({COMMENT_WORKERS} workers)...")
-                scrape_wave_posts(wave_posts)
-
-            # re-append alive sources to the END of the rotation (round-robin)
+            # drop completed/exhausted sources, re-append alive ones
             for src, posts in zip(wave, fetched):
                 if count > 0 and src["fetched"] >= count:
                     self.log(f"[Source {src['idx']}] ✓ Reached {count} posts - source complete")
@@ -677,6 +696,20 @@ class ScraperThread(QThread):
                     self.log(f"[Source {src['idx']}] ✅ Feed exhausted - source complete")
                 else:
                     pending.append(src)
+
+            # "2 finished" trigger: wait until 2 of the enqueued posts complete
+            if n_enqueued:
+                with done_cond:
+                    target += 2
+                    while done_count["n"] < target and post_queue.unfinished_tasks > 0:
+                        done_cond.wait(timeout=5)
+
+        # all sources done - drain the queue, then stop consumers
+        post_queue.join()
+        for _ in consumers:
+            post_queue.put(None)
+        for t in consumers:
+            t.join()
 
         time_up = deadline is not None and _time.time() > deadline
         self.finished_signal.emit(
