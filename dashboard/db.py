@@ -1,0 +1,179 @@
+"""Read-only queries for the client dashboard.
+
+Reuses the scraper's author_db layer (same .env, same auto-healing
+connection) - the dashboard never writes to the database.
+"""
+import os
+import sys
+
+DASH_DIR = os.path.dirname(os.path.abspath(__file__))
+PARENT_DIR = os.path.dirname(DASH_DIR)
+if PARENT_DIR not in sys.path:
+    sys.path.insert(0, PARENT_DIR)
+
+import author_db  # noqa: E402
+
+# The dashboard is read-only and never applies DDL. author_db re-runs
+# schema.sql on every reconnect, and its ALTER TABLE statements take an
+# ACCESS EXCLUSIVE lock on authors - against live scraper writes that
+# stalls every query on the table. Skip schema init in this process.
+author_db._init_schema = lambda: None
+
+# Summary tables (brand_summary, source_summary) are kept fresh by
+# pg_cron - job 'refresh-brand-summary' every 30 min, set up by
+# setup_cron.py. The dashboard only READS them; there is no Python
+# refresh path.
+
+
+def _q(sql, params=None):
+    # Run the SELECT and end its transaction immediately (psycopg2 keeps
+    # one open after any statement - an idle-in-transaction session on a
+    # shared database is bad hygiene and can hold back vacuum).
+    with author_db._lock:
+        rows = author_db.fetch_all(sql, params)
+        if author_db._conn is not None:
+            try:
+                author_db._conn.commit()
+            except Exception:
+                pass
+        return rows
+
+
+def brand_stats():
+    """Per-brand rows from brand_summary (kept fresh by pg_cron)."""
+    rows = _q("""SELECT brand, authors, located, pending, sources, comments
+                 FROM brand_summary ORDER BY authors DESC""")
+    return [{"brand": r[0], "authors": r[1], "located": r[2], "pending": r[3],
+             "sources": r[4], "comments": r[5]} for r in rows]
+
+
+def summarize(rows):
+    """Totals across brand_summary rows (the selected brand, or all)."""
+    return {
+        "total": sum(r["authors"] for r in rows),
+        "located": sum(r["located"] for r in rows),
+        "pending": sum(r["pending"] for r in rows),
+        "comments": sum(r["comments"] for r in rows),
+    }
+
+
+def brand_list():
+    return [r[0] for r in _q(
+        "SELECT DISTINCT LOWER(brand) FROM sources "
+        "WHERE brand IS NOT NULL AND brand <> '' ORDER BY LOWER(brand)")]
+
+
+def recent_sources(limit=10, brand=None):
+    """Top sources by author volume, from source_summary (precomputed)."""
+    rows = _q("SELECT source_id, name, type, brand, authors FROM source_summary "
+              "ORDER BY authors DESC")
+    out = [r for r in rows if not brand or (r[3] or "").lower() == brand]
+    return out[:limit]
+
+
+def new_authors(days, brand=None):
+    """Distinct authors first seen within the last N days (first_seen is ISO text)."""
+    from datetime import date, timedelta
+    cutoff = (date.today() - timedelta(days=days)).isoformat()
+    sql = ("SELECT COUNT(DISTINCT x.user_id) FROM author_sources x "
+           "JOIN sources s ON s.source_id = x.source_id WHERE x.first_seen >= %s")
+    params = [cutoff]
+    if brand:
+        sql += " AND LOWER(s.brand) = %s"
+        params.append(brand)
+    return _q(sql, params)[0][0]
+
+
+def search_authors(search=None, brand=None, gender=None, location=None,
+                   page=1, per_page=50):
+    """Final numeric-ID authors only (same population as the CSV export)."""
+    # LEFT(user_id,5) instead of LIKE 'pfbid%': a literal % breaks psycopg2
+    # interpolation when params are passed (author_db gotcha #19)
+    where = ["LEFT(a.user_id, 5) <> 'pfbid'", "a.location IS NOT NULL"]
+    params = []
+    if search:
+        where.append("(a.first_name ILIKE %s OR a.last_name ILIKE %s "
+                     "OR a.user_id ILIKE %s OR a.location ILIKE %s)")
+        like = f"%{search}%"
+        params += [like, like, like, like]
+    if brand:
+        where.append("a.user_id IN (SELECT x.user_id FROM author_sources x "
+                     "JOIN sources s ON s.source_id = x.source_id "
+                     "WHERE LOWER(s.brand) = %s)")
+        params.append(brand)
+    if gender:
+        where.append("a.gender = %s")
+        params.append(gender)
+    if location == "with":
+        where.append("a.location <> ''")
+    elif location == "without":
+        where.append("a.location = ''")
+
+    clause = " AND ".join(where)
+    total = _q(f"SELECT COUNT(*) FROM authors a WHERE {clause}", params)[0][0]
+    rows = _q(
+        f"""
+        SELECT a.user_id, a.first_name, a.last_name, a.gender, a.location,
+               a.last_comment_date, a.comment_count,
+               (SELECT string_agg(COALESCE(s.name, s.type), ', ')
+                FROM author_sources x JOIN sources s ON s.source_id = x.source_id
+                WHERE x.user_id = a.user_id) AS sources
+        FROM authors a
+        WHERE {clause}
+        ORDER BY a.comment_count DESC, a.user_id
+        LIMIT %s OFFSET %s
+        """,
+        params + [per_page, (page - 1) * per_page],
+    )
+    return rows, total
+
+
+def gender_options(brand=None):
+    sql = ("SELECT DISTINCT gender FROM authors WHERE gender IS NOT NULL AND gender <> ''")
+    params = []
+    if brand:
+        sql += (" AND user_id IN (SELECT x.user_id FROM author_sources x "
+                "JOIN sources s ON s.source_id = x.source_id WHERE LOWER(s.brand) = %s)")
+        params.append(brand)
+    sql += " ORDER BY gender"
+    return [r[0] for r in _q(sql, params)]
+
+
+def export_rows(brand=None):
+    """Same query shape as export_csv.py: final numeric-ID authors."""
+    brand_join, params = "", []
+    if brand:
+        brand_join = (" AND a.user_id IN (SELECT x.user_id FROM author_sources x "
+                      "JOIN sources s ON s.source_id = x.source_id "
+                      "WHERE LOWER(s.brand) = %s)")
+        params.append(brand)
+    rows = _q(
+        "SELECT a.user_id, a.first_name, a.last_name, a.gender, a.location, "
+        "a.status, a.last_comment_date, a.comment_count, a.updated_at "
+        "FROM authors a WHERE LEFT(a.user_id, 5) <> 'pfbid' "
+        "AND a.location IS NOT NULL" + brand_join +
+        " ORDER BY a.comment_count DESC, a.user_id",
+        params,
+    )
+    squery = ("SELECT x.user_id, s.name, s.type, s.source_id, s.brand "
+              "FROM author_sources x JOIN sources s ON s.source_id = x.source_id")
+    sparams = []
+    if brand:
+        squery += " WHERE LOWER(s.brand) = %s"
+        sparams = [brand]
+    sources_map = {}
+    for uid, name, stype, sid, sbrand in _q(squery, sparams):
+        label = name or stype or "unknown"
+        src = f"{label} ({stype} {sid})"
+        if sbrand:
+            src += f" [{sbrand}]"
+        sources_map.setdefault(uid, []).append(src)
+    return rows, sources_map
+
+
+def brand_export_count(brand):
+    return _q(
+        "SELECT COUNT(*) FROM authors a WHERE LEFT(a.user_id, 5) <> 'pfbid' "
+        "AND a.location IS NOT NULL AND a.user_id IN "
+        "(SELECT x.user_id FROM author_sources x JOIN sources s "
+        "ON s.source_id = x.source_id WHERE LOWER(s.brand) = %s)", (brand,))[0][0]

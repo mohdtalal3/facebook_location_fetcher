@@ -1,0 +1,108 @@
+"""One-time setup: schedule the brand/source summary refresh with pg_cron.
+
+Creates refresh_brand_summary() in the database and schedules it every
+15 minutes. Safe to re-run (idempotent). The dashboard keeps its own
+Python refresh as a fallback if the cron job stops running.
+
+Run:  python3 setup_cron.py
+"""
+import os
+import sys
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import db  # noqa: E402  (loads .env, patches author_db for this process)
+import author_db  # noqa: E402
+
+FUNCTION_SQL = """
+CREATE TABLE IF NOT EXISTS brand_summary (
+    brand        TEXT PRIMARY KEY,
+    authors      INTEGER NOT NULL DEFAULT 0,
+    located      INTEGER NOT NULL DEFAULT 0,
+    pending      INTEGER NOT NULL DEFAULT 0,
+    sources      INTEGER NOT NULL DEFAULT 0,
+    comments     BIGINT  NOT NULL DEFAULT 0,
+    refreshed_at TEXT
+);
+
+CREATE TABLE IF NOT EXISTS source_summary (
+    source_id    TEXT PRIMARY KEY,
+    name         TEXT,
+    type         TEXT,
+    brand        TEXT,
+    authors      INTEGER NOT NULL DEFAULT 0,
+    refreshed_at TEXT
+);
+
+CREATE OR REPLACE FUNCTION refresh_brand_summary()
+RETURNS void LANGUAGE plpgsql
+SECURITY DEFINER SET search_path = public
+AS $fn$
+BEGIN
+    -- the 2-min default statement timeout is too tight for this job at
+    -- 1M+ rows; only this function gets the raised limit
+    SET LOCAL statement_timeout = '10min';
+
+    DELETE FROM source_summary;
+    INSERT INTO source_summary (source_id, name, type, brand, authors, refreshed_at)
+    SELECT s.source_id, s.name, s.type, s.brand, COUNT(a.user_id),
+           to_char(now(), 'YYYY-MM-DD"T"HH24:MI:SS')
+    FROM sources s
+    LEFT JOIN author_sources a ON a.source_id = s.source_id
+    GROUP BY s.source_id, s.name, s.type, s.brand;
+
+    DELETE FROM brand_summary;
+    INSERT INTO brand_summary
+        (brand, authors, located, pending, sources, comments, refreshed_at)
+    SELECT b.brand, COUNT(*),
+           COUNT(*) FILTER (WHERE au.location IS NOT NULL AND au.location <> ''),
+           COUNT(*) FILTER (WHERE au.location IS NULL),
+           (SELECT COUNT(*) FROM sources s2 WHERE LOWER(s2.brand) = b.brand),
+           COALESCE(SUM(au.comment_count), 0),
+           to_char(now(), 'YYYY-MM-DD"T"HH24:MI:SS')
+    FROM authors au
+    JOIN (
+        SELECT DISTINCT x.user_id, LOWER(s.brand) AS brand
+        FROM author_sources x
+        JOIN sources s ON s.source_id = x.source_id
+        WHERE s.brand IS NOT NULL AND s.brand <> ''
+    ) b ON b.user_id = au.user_id
+    GROUP BY b.brand;
+END $fn$;
+"""
+
+JOB_NAME = "refresh-brand-summary"
+SCHEDULE = "*/30 * * * *"  # every 30 minutes
+
+
+def main():
+    author_db.execute(FUNCTION_SQL)
+    print("function refresh_brand_summary() created")
+
+    # pg_cron must be enabled on the project (Database > Extensions).
+    try:
+        author_db.execute("CREATE EXTENSION IF NOT EXISTS pg_cron")
+        print("pg_cron extension: enabled")
+    except Exception as e:
+        print("pg_cron extension: NOT enabled - enable it in the Supabase "
+              "dashboard (Database > Extensions) and re-run this script")
+        print(f"  ({str(e)[:120]})")
+        return
+
+    # idempotent schedule: replace any existing job with the same name
+    author_db.execute(
+        "SELECT cron.unschedule(%s) WHERE EXISTS "
+        "(SELECT 1 FROM cron.job WHERE jobname = %s)", (JOB_NAME, JOB_NAME))
+    author_db.execute("SELECT cron.schedule(%s, %s, %s)",
+                      (JOB_NAME, SCHEDULE, "SELECT refresh_brand_summary()"))
+    jobs = author_db.fetch_all("SELECT jobid, schedule, command FROM cron.job")
+    print(f"scheduled: {JOB_NAME} @ {SCHEDULE}")
+    for j in jobs:
+        print(f"  cron.job #{j[0]} {j[1]} -> {j[2]}")
+
+    # backfill once so the tables are populated immediately
+    author_db.execute("SELECT refresh_brand_summary()")
+    print("backfill run complete")
+
+
+if __name__ == "__main__":
+    main()

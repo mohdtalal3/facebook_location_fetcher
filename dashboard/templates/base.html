@@ -1,0 +1,57 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{% block title %}Dashboard{% endblock %} &middot; Panel Media</title>
+<link rel="stylesheet" href="{{ url_for('static', filename='style.css') }}">
+</head>
+<body>
+<div class="layout">
+  <aside class="sidebar">
+    <a class="brand" href="{{ url_for('overview') }}">
+      <span class="brand-mark">PM</span>
+      <span class="brand-text">Panel Media<small>Audience Dashboard</small></span>
+    </a>
+    <nav class="nav">
+      <a href="{{ url_for('overview') }}" class="{{ 'active' if active == 'overview' }}">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="7" height="9" rx="1.5"/><rect x="14" y="3" width="7" height="5" rx="1.5"/><rect x="14" y="12" width="7" height="9" rx="1.5"/><rect x="3" y="16" width="7" height="5" rx="1.5"/></svg>
+        Overview
+      </a>
+      <a href="{{ url_for('authors') }}" class="{{ 'active' if active == 'authors' }}">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="9" cy="8" r="3.5"/><path d="M2.5 20c.8-3.2 3.4-5 6.5-5s5.7 1.8 6.5 5"/><circle cx="17.5" cy="9.5" r="2.5"/><path d="M16 15.2c2.7.2 4.8 1.8 5.5 4.3"/></svg>
+        Authors
+      </a>
+      <a href="{{ url_for('export_page') }}" class="{{ 'active' if active == 'export' }}">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v12"/><path d="m7 10 5 5 5-5"/><path d="M4 19h16"/></svg>
+        Exports
+      </a>
+    </nav>
+    <div class="sidebar-foot">
+      <a href="{{ url_for('logout') }}">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M9 21H6a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h3"/><path d="m16 17 5-5-5-5"/><path d="M21 12H9"/></svg>
+        Sign out
+      </a>
+    </div>
+  </aside>
+  <main class="main">
+    <div class="brandbar">
+      <span class="brandbar-label">Brand</span>
+      <form method="post" action="{{ url_for('select_brand') }}">
+        <input type="hidden" name="next" value="{{ request.path }}">
+        <select name="brand" onchange="this.form.submit()" aria-label="Selected brand">
+          {% for b in nav_brands %}
+          <option value="{{ b }}" {{ 'selected' if b == nav_brand }}>{{ b|capitalize }}</option>
+          {% endfor %}
+          <option value="" {{ 'selected' if not nav_brand }}>All brands</option>
+        </select>
+      </form>
+    </div>
+    {% with messages = get_flashed_messages(with_categories=true) %}
+      {% for cat, msg in messages %}<div class="flash {{ cat }}">{{ msg }}</div>{% endfor %}
+    {% endwith %}
+    {% block content %}{% endblock %}
+  </main>
+</div>
+</body>
+</html>

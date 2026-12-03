@@ -1,0 +1,65 @@
+{% extends "base.html" %}
+{% block title %}Authors{% endblock %}
+{% block content %}
+<header class="page-head">
+  <div>
+    <h1>Authors{% if nav_brand %} &middot; {{ nav_brand|capitalize }}{% endif %}</h1>
+    <p class="sub">Final records only &mdash; {{ total|fmt_num }} authors match your filters.</p>
+  </div>
+</header>
+
+<form method="get" action="{{ url_for('authors') }}" class="filters card">
+  <input type="search" name="q" value="{{ search }}" placeholder="Search name, ID or location&hellip;" aria-label="Search">
+  <select name="gender" aria-label="Gender">
+    <option value="">Any gender</option>
+    {% for g in genders %}
+    <option value="{{ g }}" {{ 'selected' if g == gender }}>{{ g|capitalize }}</option>
+    {% endfor %}
+  </select>
+  <select name="location" aria-label="Location">
+    <option value="">Any location</option>
+    <option value="with" {{ 'selected' if location == 'with' }}>Has location</option>
+    <option value="without" {{ 'selected' if location == 'without' }}>No location</option>
+  </select>
+  <button type="submit" class="btn btn-primary">Apply</button>
+  <a href="{{ url_for('authors') }}" class="btn btn-ghost">Reset</a>
+</form>
+
+<section class="card">
+  <div class="table-wrap">
+    <table class="table">
+      <thead>
+        <tr>
+          <th>Name</th><th>Author ID</th><th>Gender</th><th>Location</th>
+          <th>Sources</th><th>Last comment</th><th class="num">Comments</th>
+        </tr>
+      </thead>
+      <tbody>
+        {% for uid, first, last, gender, loc, last_date, count, srcs in rows %}
+        <tr>
+          <td class="strong">{{ (first or '') ~ ' ' ~ (last or '') }}</td>
+          <td class="mono">{{ uid }}</td>
+          <td>{{ gender|capitalize if gender else '&ndash;' }}</td>
+          <td>{{ loc if loc else '&ndash;' }}</td>
+          <td class="muted-cell">{{ srcs or '&ndash;' }}</td>
+          <td>{{ last_date|fmt_date }}</td>
+          <td class="num strong">{{ count|fmt_num }}</td>
+        </tr>
+        {% else %}
+        <tr><td colspan="7" class="empty">No authors match these filters.</td></tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+  <div class="pager">
+    <span class="muted">Page {{ page }} of {{ pages }}</span>
+    <div class="pager-btns">
+      {% set qs = request.args.to_dict() %}{% set _ = qs.pop('brand', None) %}
+      {% if page > 1 %}{% set _ = qs.update(page=page-1) %}
+      <a class="btn btn-ghost" href="{{ url_for('authors', **qs) }}">&larr; Previous</a>{% endif %}
+      {% if page < pages %}{% set _ = qs.update(page=page+1) %}
+      <a class="btn btn-ghost" href="{{ url_for('authors', **qs) }}">Next &rarr;</a>{% endif %}
+    </div>
+  </div>
+</section>
+{% endblock %}

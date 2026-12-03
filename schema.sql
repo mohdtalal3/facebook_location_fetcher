@@ -54,3 +54,27 @@ CREATE INDEX IF NOT EXISTS idx_sources_brand
 ALTER TABLE authors ADD COLUMN IF NOT EXISTS status TEXT;
 ALTER TABLE authors ADD COLUMN IF NOT EXISTS last_comment_date TEXT;
 ALTER TABLE sources ADD COLUMN IF NOT EXISTS brand TEXT;
+
+-- precomputed per-brand aggregates for the client dashboard
+-- (refreshed by dashboard/db.py at most every 5 minutes, so page
+-- loads never scan the full authors/author_sources tables)
+CREATE TABLE IF NOT EXISTS brand_summary (
+    brand        TEXT PRIMARY KEY,
+    authors      INTEGER NOT NULL DEFAULT 0,
+    located      INTEGER NOT NULL DEFAULT 0,
+    pending      INTEGER NOT NULL DEFAULT 0,
+    sources      INTEGER NOT NULL DEFAULT 0,
+    comments     BIGINT  NOT NULL DEFAULT 0,
+    refreshed_at TEXT
+);
+
+-- per-source author counts for the dashboard Sources card
+-- (same refresh cycle as brand_summary)
+CREATE TABLE IF NOT EXISTS source_summary (
+    source_id    TEXT PRIMARY KEY,
+    name         TEXT,
+    type         TEXT,
+    brand        TEXT,
+    authors      INTEGER NOT NULL DEFAULT 0,
+    refreshed_at TEXT
+);

@@ -1,0 +1,38 @@
+{% extends "base.html" %}
+{% block title %}Choose brand{% endblock %}
+{% block content %}
+<header class="page-head">
+  <div>
+    <h1>Choose a brand</h1>
+    <p class="sub">Pick the brand to work with &mdash; every page then shows that brand's data only. You can switch anytime from the bar above.</p>
+  </div>
+</header>
+
+<section class="brand-grid">
+  {% for b in brands %}
+  <form method="post" action="{{ url_for('select_brand') }}" class="brand-card">
+    <input type="hidden" name="next" value="{{ next }}">
+    <input type="hidden" name="brand" value="{{ b }}">
+    <button type="submit">
+      <span class="brand-card-name">{{ b|capitalize }}</span>
+      <span class="brand-card-num">{{ counts[b]|fmt_num }} authors</span>
+    </button>
+  </form>
+  {% else %}
+  <p class="empty">No branded sources yet. Tag sources with a brand in the scraper first.</p>
+  {% endfor %}
+</section>
+
+{% if brands %}
+<section class="brand-grid">
+  <form method="post" action="{{ url_for('select_brand') }}" class="brand-card brand-card-all">
+    <input type="hidden" name="next" value="{{ next }}">
+    <input type="hidden" name="brand" value="">
+    <button type="submit">
+      <span class="brand-card-name">All brands</span>
+      <span class="brand-card-num">combined view</span>
+    </button>
+  </form>
+</section>
+{% endif %}
+{% endblock %}

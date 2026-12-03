@@ -1,0 +1,81 @@
+{% extends "base.html" %}
+{% block title %}Overview{% endblock %}
+{% block content %}
+<header class="page-head">
+  <div>
+    <h1>Overview{% if nav_brand %} &middot; {{ nav_brand|capitalize }}{% endif %}</h1>
+    <p class="sub">Brand stats are precomputed and refresh every few minutes; sources update live.</p>
+  </div>
+</header>
+
+<section class="stat-grid">
+  <div class="card stat">
+    <span class="stat-label">Total authors</span>
+    <span class="stat-value">{{ stats.total|fmt_num }}</span>
+    <span class="stat-hint">unique commenters tracked</span>
+  </div>
+  <div class="card stat">
+    <span class="stat-label">With location</span>
+    <span class="stat-value">{{ stats.located|fmt_num }}</span>
+    <span class="stat-hint">{{ coverage }}% coverage</span>
+    <div class="meter"><div class="meter-fill" style="width: {{ coverage }}%"></div></div>
+  </div>
+  <div class="card stat">
+    <span class="stat-label">Comments tracked</span>
+    <span class="stat-value">{{ stats.comments|fmt_num }}</span>
+    <span class="stat-hint">lifetime activity</span>
+  </div>
+  <div class="card stat">
+    <span class="stat-label">Awaiting location</span>
+    <span class="stat-value">{{ stats.pending|fmt_num }}</span>
+    <span class="stat-hint">in the filler queue</span>
+  </div>
+</section>
+
+<section class="card">
+  <div class="card-head"><h2>Brand performance</h2></div>
+    <table class="table">
+      <thead>
+        <tr><th>Brand</th><th class="num">Sources</th><th class="num">Authors</th><th class="num">Located</th><th>Coverage</th></tr>
+      </thead>
+      <tbody>
+        {% for b in per_brand %}
+        {% set pct = (100 * b.located / b.authors)|round(1) if b.authors else 0 %}
+        <tr>
+          <td><span class="brand-tag">{{ b.brand|capitalize }}</span></td>
+          <td class="num">{{ b.sources }}</td>
+          <td class="num strong">{{ b.authors|fmt_num }}</td>
+          <td class="num">{{ b.located|fmt_num }}</td>
+          <td>
+            <div class="meter"><div class="meter-fill" style="width: {{ pct }}%"></div></div>
+            <span class="pct">{{ pct }}%</span>
+          </td>
+        </tr>
+        {% else %}
+        <tr><td colspan="5" class="empty">No branded sources yet.</td></tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </section>
+
+<section class="card">
+  <div class="card-head"><h2>Sources</h2><span class="muted">groups & pages by author volume</span></div>
+  <table class="table">
+    <thead>
+      <tr><th>Name</th><th>Type</th><th>Brand</th><th class="num">Authors</th></tr>
+    </thead>
+    <tbody>
+      {% for sid, name, stype, sbrand, n in sources %}
+      <tr>
+        <td class="strong">{{ name or sid }}</td>
+        <td><span class="pill {{ 'pill-group' if stype == 'group' else 'pill-page' }}">{{ stype or 'unknown' }}</span></td>
+        <td>{% if sbrand %}<span class="brand-tag">{{ sbrand|capitalize }}</span>{% else %}&ndash;{% endif %}</td>
+        <td class="num">{{ n|fmt_num }}</td>
+      </tr>
+      {% else %}
+      <tr><td colspan="4" class="empty">No sources registered yet.</td></tr>
+      {% endfor %}
+    </tbody>
+  </table>
+</section>
+{% endblock %}

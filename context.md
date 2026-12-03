@@ -37,7 +37,7 @@ costco...) into ONE central database.
 | `cursor_store.py` | Pagination cursors — LOCAL per-VM file `cursors.json` (NOT in Supabase, by design) |
 | `run_log.py` | Per-source log files (logs/group_<id>.log etc.), thread-local, file-only |
 | `proxy_utils.py` | Proxy config: rotating (dataimpulse) / static (cookie mode). `refresh_proxy` |
-| `export_csv.py` | Per-brand CSV: `--brand aldi`. Final numeric rows only |
+| `export_csv.py` | REMOVED — replaced by the client dashboard (dashboard/), which serves the same per-brand CSV export |
 | `stats.py` | 5-line DB stats |
 | `migrate_to_supabase.py` | ONE-TIME SQLite → Supabase data migration |
 | `single_post_image.py` | Simple-post image fetch (used by Simple Post tab) |
@@ -59,6 +59,15 @@ sources:        source_id (PK), type (group/page), name, url, brand
 author_sources: (user_id, source_id) PK, first_seen, last_seen, sightings
 scraped_posts:  post_id (PK), post_type, scraped_at     ← dedup, prevents re-scraping
 pfbid_map:      pfbid (PK) → numeric_id                  ← repeat sightings = 0 requests
+brand_summary:  brand (PK), authors, located, pending, sources, comments
+source_summary: source_id (PK), name, type, brand, authors
+                ← precomputed for the dashboard. Refreshed ONLY by pg_cron
+                  (job 'refresh-brand-summary', every 30 min, function
+                  refresh_brand_summary(), setup: dashboard/setup_cron.py,
+                  idempotent — creates tables, schedules, backfills once).
+                  Function raises its own statement_timeout to 10min
+                  (2min default too tight at 1M+ rows). No Python
+                  refresh path — the dashboard only READS these tables
 ```
 
 Indexes: PKs everywhere + partial `idx_authors_pending_location (WHERE location IS NULL)`
@@ -133,8 +142,7 @@ python location_filler.py             logged-out filler (continuous; --once = si
 python ads_power_filler.py            logged-in browser filler (continuous)
 python ads_power_filler.py --id <id>  test ONE author (pfbid or numeric)
 python ads_power_filler.py --limit 50 --once
-python export_csv.py --brand aldi     per-brand CSV
-python export_csv.py out.csv          all brands
+python export_csv.py --brand aldi     REMOVED — use the dashboard Exports page
 python stats.py                       5-line DB stats
 python migrate_to_supabase.py fb_authors.db   one-time SQLite migration
 ```
@@ -218,4 +226,9 @@ python migrate_to_supabase.py fb_authors.db   one-time SQLite migration
 - Client dashboard: dashboard/ folder (Flask, read-only, password-gated).
   Run `python3 app.py` there → localhost:5001. Reuses author_db but skips
   schema init (its ALTER TABLE locks stall against live scraper writes)
-  and commits after every SELECT (no idle-in-transaction sessions)
+  and commits after every SELECT (no idle-in-transaction sessions).
+  Brand-first flow: login → /select-brand → session['brand'] scopes every
+  page (Overview stats, Authors, Exports). Overview reads ONLY the
+  brand_summary + source_summary tables, refreshed solely by pg_cron
+  every 30 min. Page loads never scan authors/author_sources.
+  Top locations card removed (noisy extraction output, user request)

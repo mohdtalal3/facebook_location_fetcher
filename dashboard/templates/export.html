@@ -1,0 +1,50 @@
+{% extends "base.html" %}
+{% block title %}Exports{% endblock %}
+{% block content %}
+<header class="page-head">
+  <div>
+    <h1>Exports</h1>
+    <p class="sub">Download author lists as CSV. Files contain final records only &mdash; numeric IDs with the location check completed, sorted by comment count.</p>
+  </div>
+</header>
+
+<section class="card export-card">
+  <div class="card-head"><h2>Per-brand export</h2></div>
+  <form method="get" action="{{ url_for('export_csv') }}" class="export-form">
+    <select name="brand" aria-label="Brand">
+      {% for b in brands %}
+      <option value="{{ b }}" {{ 'selected' if b == nav_brand }}>{{ b|capitalize }} &mdash; {{ counts[b]|fmt_num }} rows</option>
+      {% endfor %}
+      {% if not brands %}<option value="">No brands available yet</option>{% endif %}
+    </select>
+    <button type="submit" class="btn btn-primary" {{ 'disabled' if not brands }}>
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v12"/><path d="m7 10 5 5 5-5"/><path d="M4 19h16"/></svg>
+      Download CSV
+    </button>
+  </form>
+  <p class="muted small">Columns: author ID, name, gender, brand, location, status, last comment date, comment count, sources, last updated.</p>
+</section>
+
+<section class="card export-card">
+  <div class="card-head"><h2>Full export</h2></div>
+  <p class="muted">All final authors across every brand. The brand column lists each author's brands.</p>
+  <a class="btn btn-primary" href="{{ url_for('export_csv') }}">
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v12"/><path d="m7 10 5 5 5-5"/><path d="M4 19h16"/></svg>
+    Download all brands
+  </a>
+</section>
+
+<section class="card">
+  <div class="card-head"><h2>Export sizes</h2></div>
+  <table class="table">
+    <thead><tr><th>Brand</th><th class="num">Rows in export</th></tr></thead>
+    <tbody>
+      {% for b, n in counts.items() %}
+      <tr><td class="strong">{{ b|capitalize }}</td><td class="num">{{ n|fmt_num }}</td></tr>
+      {% else %}
+      <tr><td colspan="2" class="empty">Nothing to export yet.</td></tr>
+      {% endfor %}
+    </tbody>
+  </table>
+</section>
+{% endblock %}

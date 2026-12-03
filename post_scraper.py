@@ -162,7 +162,7 @@ def fetch_remaining_images(last_media_id, post_id, current_image_count, save_dir
             image_url = None
             for block in cleaned_blocks:
                 if "currMedia" in block:
-                    image_url = block["currMedia"].get("image", {}).get("uri")
+                    image_url = _dig(block["currMedia"], "image", "uri")
                     break
             
             if image_url:
@@ -259,6 +259,16 @@ def clean_data_blocks(blocks):
 # -----------------------------
 # Parse Facebook response using cleaning logic
 # -----------------------------
+def _dig(d, *keys):
+    """Null-safe deep get: walks keys; None if any level is missing/null."""
+    cur = d
+    for k in keys:
+        if not isinstance(cur, dict):
+            return None
+        cur = cur.get(k)
+    return cur
+
+
 def parse_fb_response(text):
     text = text.replace("for (;;);", "").strip()
     extracted = extract_data_blocks(text)
@@ -319,7 +329,7 @@ def extract_comment_count(node):
     """Extract comment count from post node"""
     try:
         # Path 1: feedback.comment_rendering_instance.comments.total_count
-        comment_count = node.get("feedback", {}).get("comment_rendering_instance", {}).get("comments", {}).get("total_count")
+        comment_count = _dig(node, "feedback", "comment_rendering_instance", "comments", "total_count")
         if comment_count is not None:
             return comment_count
         
@@ -331,13 +341,13 @@ def extract_comment_count(node):
         ufi_story = story_ufi_container.get("story", {})
         feedback_context = ufi_story.get("feedback_context", {})
         feedback_target = feedback_context.get("feedback_target_with_context", {})
-        comment_count = feedback_target.get("comment_rendering_instance", {}).get("comments", {}).get("total_count")
+        comment_count = _dig(feedback_target, "comment_rendering_instance", "comments", "total_count")
         if comment_count is not None:
             return comment_count
         
         # Path 3: comet_sections.feedback.story.story_ufi_container.story.feedback_context.feedback_target_with_context.comet_ufi_summary_and_actions_renderer.feedback.comment_rendering_instance.comments.total_count
-        comet_ufi = feedback_target.get("comet_ufi_summary_and_actions_renderer", {}).get("feedback", {})
-        comment_count = comet_ufi.get("comment_rendering_instance", {}).get("comments", {}).get("total_count")
+        comet_ufi = _dig(feedback_target, "comet_ufi_summary_and_actions_renderer", "feedback")
+        comment_count = _dig(comet_ufi, "comment_rendering_instance", "comments", "total_count")
         if comment_count is not None:
             return comment_count
         
@@ -347,13 +357,13 @@ def extract_comment_count(node):
         story = feedback_section.get("story", {})
         feedback_context = story.get("feedback_context", {})
         feedback_target = feedback_context.get("feedback_target_with_context", {})
-        comment_count = feedback_target.get("comment_rendering_instance", {}).get("comments", {}).get("total_count")
+        comment_count = _dig(feedback_target, "comment_rendering_instance", "comments", "total_count")
         if comment_count is not None:
             return comment_count
         
         # Path 5: feedback.comments_count_summary_renderer.feedback.comment_rendering_instance.comments.total_count
-        comments_renderer = node.get("feedback", {}).get("comments_count_summary_renderer", {}).get("feedback", {})
-        comment_count = comments_renderer.get("comment_rendering_instance", {}).get("comments", {}).get("total_count")
+        comments_renderer = _dig(node, "feedback", "comments_count_summary_renderer", "feedback")
+        comment_count = _dig(comments_renderer, "comment_rendering_instance", "comments", "total_count")
         if comment_count is not None:
             return comment_count
             
@@ -395,7 +405,7 @@ def is_reel_or_video_post(node):
                 return True
         
         # Check in all_subattachments for videos
-        all_media = attachment.get("all_subattachments", {}).get("nodes", [])
+        all_media = _dig(attachment, "all_subattachments", "nodes") or []
         for m in all_media:
             media_node = m.get("media") or {}
             if media_node.get("__typename") == "Video":
@@ -457,7 +467,7 @@ def extract_media(node, post_id, save_dir="page_post"):
                 })
 
         # Check for album (multiple photos/videos)
-        all_media = attachment.get("all_subattachments", {}).get("nodes", [])
+        all_media = _dig(attachment, "all_subattachments", "nodes") or []
         for m in all_media:
             media_node = m.get("media") or {}
 
@@ -731,7 +741,7 @@ def fetch_posts(limit=10, min_comments=0, batch_size=10, on_batch_complete=None,
                     run_log.log(f"  ⏭️  Skipping already scraped post: {post_id}")
                     continue
                 
-            feedback_id = node.get("feedback", {}).get("id")
+            feedback_id = _dig(node, "feedback", "id")
 
             message = (
                 node.get("comet_sections", {})
