@@ -14,7 +14,7 @@ GRAPHQL_URL = "https://www.facebook.com/api/graphql/"
 # ========= CONFIG (FILL THESE) =========
 GROUP_ID = "363757814515154"  # group id
 GROUP_NAME = None  # Will be extracted automatically
-DOC_ID = "25716860671307636"  # GroupsCometFeedRegularStoriesPaginationQuery
+DOC_ID = None  # per-brand doc_ids come from .env (DOC_GROUP_/DOC_PAGE_<BRAND>) - no fallback  # GroupsCometFeedRegularStoriesPaginationQuery
 
 HEADERS = {
     "user-agent": "Mozilla/5.0",
@@ -633,7 +633,7 @@ def fetch_posts(limit=10, min_comments=0, batch_size=10, on_batch_complete=None,
             "__user": COOKIES.get("c_user", "0"),
             "__a": "1",
             "fb_dtsg": FB_DTSG if FB_DTSG else "",
-            "doc_id": doc_id or DOC_ID,
+            "doc_id": doc_id,
             "variables": json.dumps(variables),
         }
         

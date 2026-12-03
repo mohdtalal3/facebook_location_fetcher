@@ -14,7 +14,7 @@ GRAPHQL_URL = "https://www.facebook.com/api/graphql/"
 # ========= CONFIG (FILL THESE) =========
 USER_ID = "100019577483175"   # profile / page id
 PAGE_NAME = None  # Will be extracted automatically
-DOC_ID = "28591463417151325" # ProfileCometTimelineFeedRefetchQuery
+DOC_ID = None  # per-brand doc_ids come from .env (DOC_GROUP_/DOC_PAGE_<BRAND>) - no fallback # ProfileCometTimelineFeedRefetchQuery
 
 # ========= RETRY HELPER =========
 def retry_request(url, headers, data, proxies, max_retries=5):
@@ -617,7 +617,7 @@ def fetch_posts(limit=10, min_comments=0, batch_size=10, on_batch_complete=None,
             "fb_api_req_friendly_name": "ProfileCometTimelineFeedRefetchQuery",
             "server_timestamps": "true",
             "fb_dtsg": FB_DTSG if FB_DTSG else "",
-            "doc_id": doc_id or DOC_ID,
+            "doc_id": doc_id,
             "variables": json.dumps(variables),
         }
 
