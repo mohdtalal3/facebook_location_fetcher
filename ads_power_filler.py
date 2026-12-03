@@ -41,7 +41,7 @@ API_KEY = os.getenv("ADS_POWER", "").strip()  # your .env key (optional)
 WAIT = float(os.getenv("ADSPOWER_WAIT", "2"))
 PROFILES_ENV = os.getenv("ADSPOWER_PROFILES", "").strip() or os.getenv("PROFILE", "").strip()
 
-PAGE_LOAD_WAIT = 3  # seconds for the browser to render after driver.get
+PAGE_LOAD_WAIT = 0  # DEBUG: no render wait (user debugging)
 BATCH_SIZE = 50     # DB writes are deferred and flushed together
 
 
