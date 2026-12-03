@@ -19,6 +19,7 @@ Usage:
     python ads_power_filler.py --limit 500
 """
 import os
+import re
 import sys
 import time
 import json
