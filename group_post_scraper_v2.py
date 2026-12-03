@@ -557,7 +557,7 @@ def extract_post_data(node, group_name=None):
     return post_data
 
 
-def fetch_posts(limit=10, min_comments=0, batch_size=10, on_batch_complete=None, resume=False, max_hours=0, deadline=None, group_id=None):
+def fetch_posts(limit=10, min_comments=0, batch_size=10, on_batch_complete=None, resume=False, max_hours=0, deadline=None, group_id=None, doc_id=None):
     """Fetch posts from Facebook group
 
     Args:
@@ -633,7 +633,7 @@ def fetch_posts(limit=10, min_comments=0, batch_size=10, on_batch_complete=None,
             "__user": COOKIES.get("c_user", "0"),
             "__a": "1",
             "fb_dtsg": FB_DTSG if FB_DTSG else "",
-            "doc_id": DOC_ID,
+            "doc_id": doc_id or DOC_ID,
             "variables": json.dumps(variables),
         }
         

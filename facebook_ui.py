@@ -578,7 +578,8 @@ class ScraperThread(QThread):
                     continue
                 sources.append({"idx": idx, "type": "group_post", "id": sid,
                                 "fetched": 0,
-                                "resume_next": self.params.get('resume', False)})
+                                "resume_next": self.params.get('resume', False),
+                                "doc_id": self.params.get('group_doc_id')})
                 self.log(f"[Source {idx}] ✅ Group ID: {sid}")
                 group_post_scraper_v2.HEADERS["referer"] = f"https://www.facebook.com/groups/{sid}/"
             else:
@@ -588,7 +589,8 @@ class ScraperThread(QThread):
                     continue
                 sources.append({"idx": idx, "type": "page_post", "id": sid,
                                 "fetched": 0,
-                                "resume_next": self.params.get('resume', False)})
+                                "resume_next": self.params.get('resume', False),
+                                "doc_id": self.params.get('page_doc_id')})
                 self.log(f"[Source {idx}] ✅ Page ID: {sid}")
 
         def fetch_turn(src):
@@ -603,13 +605,15 @@ class ScraperThread(QThread):
                                               on_batch_complete=None,
                                               resume=src.get("resume_next", True),
                                               deadline=deadline,
-                                              group_id=src_id)
+                                              group_id=src_id,
+                                              doc_id=src.get("doc_id"))
                 else:
                     posts = fetch_page_posts(5, min_comments, batch_size=5,
                                              on_batch_complete=None,
                                              resume=src.get("resume_next", True),
                                              deadline=deadline,
-                                             user_id=src_id)
+                                             user_id=src_id,
+                                             doc_id=src.get("doc_id"))
                 src["resume_next"] = True  # cursor saved - later turns always resume
                 src["fetched"] += len(posts)
                 src["errors"] = 0
@@ -936,10 +940,20 @@ class FacebookScraperUI(QMainWindow):
         # Start scraping in background thread
         comment_filter_msg = f" with min {min_comments} comments" if min_comments > 0 else ""
         self.log(f"Starting group posts scraper for {len(urls)} group(s) (fetching {count} posts each{comment_filter_msg})...")
+        brand = self.brand_input.text().strip()
+        if not brand:
+            self.show_error("Brand name is required (doc_ids are configured per brand in .env)")
+            return
+        group_doc = os.getenv(f"DOC_GROUP_{brand.upper()}", "").strip()
+        page_doc = os.getenv(f"DOC_PAGE_{brand.upper()}", "").strip()
+        if not group_doc or not page_doc:
+            self.show_error(f"No doc_ids configured for brand '{brand}' - add "
+                            f"DOC_GROUP_{brand.upper()} and DOC_PAGE_{brand.upper()} to .env")
+            return
         params = {'urls': urls, 'count': count, 'min_comments': min_comments,
                   'resume': self.group_resume.isChecked(),
                   'max_hours': self.group_max_hours.value(),
-                  'brand': self.brand_input.text().strip()}
+                  'brand': brand, 'group_doc_id': group_doc, 'page_doc_id': page_doc}
         self.start_scraping("group_posts", params)
     
     def start_scraping(self, scraper_type, params):
