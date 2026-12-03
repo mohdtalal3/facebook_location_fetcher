@@ -141,7 +141,7 @@ def overview():
     summary = db.brand_stats()
     per_brand = [b for b in summary if b["brand"] == brand] if brand else summary
     stats = db.summarize(per_brand)
-    coverage = round(100 * stats["located"] / stats["total"], 1) if stats["total"] else 0
+    coverage = round(100 * stats["done"] / stats["total"], 1) if stats["total"] else 0
     return render_template(
         "overview.html", active="overview", stats=stats, coverage=coverage,
         per_brand=per_brand, sources=db.recent_sources(brand=brand or None),

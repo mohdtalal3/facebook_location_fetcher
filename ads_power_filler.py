@@ -11,7 +11,8 @@ anti-detect browser profiles with Facebook accounts logged in:
 Setup (.env, optional - defaults shown):
     ADSPOWER_API_BASE=http://local.adspower.net:50325
     ADSPOWER_PROFILES=id1,id2,id3     # empty = auto-discover all profiles
-    ADSPOWER_WAIT=2                   # seconds between profile visits
+    ADSPOWER_WAIT=2                   # seconds between batches of tabs
+    ADSPOWER_TABS=1                   # pages opened/loaded at once
 
 Usage:
     python ads_power_filler.py            # continuous
@@ -41,6 +42,8 @@ API_KEY = os.getenv("ADS_POWER", "").strip()  # your .env key (optional)
 WAIT = float(os.getenv("ADSPOWER_WAIT", "2"))
 PROFILES_ENV = os.getenv("ADSPOWER_PROFILES", "").strip() or os.getenv("PROFILE", "").strip()
 
+TABS = max(1, int(os.getenv("ADSPOWER_TABS", "1")))  # pages loaded at once
+LOAD_TIMEOUT = 25  # max seconds to wait for a batch of tabs to finish loading
 PAGE_LOAD_WAIT = 0  # DEBUG: no render wait (user debugging)
 BATCH_SIZE = 50     # DB writes are deferred and flushed together
 
@@ -95,6 +98,8 @@ def connect_selenium(start_data):
     if addr and ":" not in addr:
         addr = f"127.0.0.1:{addr}"
     opts.add_experimental_option("debuggerAddress", addr)
+    # get() returns immediately so several tabs can load at the same time
+    opts.set_capability("pageLoadStrategy", "none")
     webdriver_path = start_data.get("webdriver")
     service = Service(executable_path=webdriver_path) if webdriver_path else Service()
     return webdriver.Chrome(service=service, options=opts)
@@ -113,18 +118,56 @@ def _raw_source(driver):
     return driver.page_source
 
 
+# ---------------- parallel tab loading ----------------
+
+def _tab_ready(driver):
+    try:
+        if driver.execute_script("return document.readyState") == "complete":
+            return True
+    except Exception:
+        pass
+    try:  # view-source may block scripts - fall back to the <pre> body
+        from selenium.webdriver.common.by import By
+        pre = driver.find_element(By.TAG_NAME, "pre")
+        return len(pre.get_attribute("textContent") or "") > 500
+    except Exception:
+        return False
+
+
+def open_tabs(driver, n):
+    """Make sure the browser has exactly n tabs; return their handles."""
+    while len(driver.window_handles) < n:
+        driver.switch_to.new_window("tab")
+    return driver.window_handles[:n]
+
+
+def load_pages(driver, handles, urls):
+    """Start every url loading in its own tab at once, then collect
+    (html, final_url) per tab. Tabs that time out return (None, None)."""
+    for h, u in zip(handles, urls):
+        driver.switch_to.window(h)
+        driver.get(u)
+    out = {}
+    deadline = time.time() + LOAD_TIMEOUT
+    while len(out) < len(urls) and time.time() < deadline:
+        for i, h in enumerate(handles[:len(urls)]):
+            if i in out:
+                continue
+            driver.switch_to.window(h)
+            if _tab_ready(driver):
+                out[i] = (_raw_source(driver), driver.current_url)
+        if len(out) < len(urls):
+            time.sleep(0.3)
+    return [out.get(i, (None, None)) for i in range(len(urls))]
+
+
 # ---------------- lookups through the logged-in browser ----------------
 
-def lookup_pfbid(driver, pfbid):
+def _parse_pfbid(html, url):
     """Logged-in m.facebook.com/<pfbid>: redirect gives the numeric id,
     the page gives the location."""
-    driver.get(f"view-source:https://m.facebook.com/{pfbid}")
-    time.sleep(PAGE_LOAD_WAIT)
-    html = _raw_source(driver)
-    url = driver.current_url
-
     numeric = None
-    m = PFBID_REDIRECT_RE.search(url)
+    m = PFBID_REDIRECT_RE.search(url or "")
     if m:
         numeric = m.group(1) or m.group(2)
     if not numeric:
@@ -132,22 +175,43 @@ def lookup_pfbid(driver, pfbid):
               or re.search(r'"userID":"(\d+)"', html))
         if m2:
             numeric = m2.group(1)
+    return numeric, _extract_mobile_fields(html)
 
-    fields = _extract_mobile_fields(html)
-    return numeric, fields
+
+def lookup_batch(driver, handles, items):
+    """items = [(kind, key)] (len <= len(handles)). Loads them all at once.
+    Returns [(kind, key, numeric, fields)] aligned with items; a None
+    entry is None for a tab that timed out (retried on the next run)."""
+    urls = []
+    for kind, key in items:
+        if kind == "pfbid":
+            urls.append(f"view-source:https://m.facebook.com/{key}")
+        else:
+            urls.append(f"view-source:https://www.facebook.com/profile.php?id={key}&sk=about")
+    pages = load_pages(driver, handles, urls)
+
+    results = [None] * len(items)
+    for i, ((kind, key), (html, url)) in enumerate(zip(items, pages)):
+        if html is None:
+            continue  # timed out - left for the next pass
+        if kind == "pfbid":
+            numeric, fields = _parse_pfbid(html, url)
+            results[i] = (kind, key, numeric, fields)
+        else:
+            # logged-in desktop /about shows the full profile - no mobile
+            # fallback (empty fields -> final no_location)
+            results[i] = (kind, key, None, _extract_fields(html))
+    return results
+
+
+def lookup_pfbid(driver, pfbid):
+    r = lookup_batch(driver, open_tabs(driver, 1), [("pfbid", pfbid)])[0]
+    return (r[2], r[3]) if r else (None, None)
 
 
 def lookup_numeric(driver, uid):
-    """Logged-in www /about page -> location (richest source)."""
-    driver.get(f"view-source:https://www.facebook.com/profile.php?id={uid}&sk=about")
-    time.sleep(PAGE_LOAD_WAIT)
-    fields = _extract_fields(_raw_source(driver))
-    if not fields:
-        # mobile fallback
-        driver.get(f"view-source:https://m.facebook.com/profile.php?id={uid}")
-        time.sleep(PAGE_LOAD_WAIT)
-        fields = _extract_mobile_fields(_raw_source(driver))
-    return fields
+    r = lookup_batch(driver, open_tabs(driver, 1), [("numeric", uid)])[0]
+    return r[3] if r else None
 
 
 # ---------------- DB updates ----------------
@@ -205,14 +269,18 @@ def run(limit=None, once=False):
           f"{len(profiles)} browser profile(s) rotating")
 
     driver = None
+    handles = []
     current_profile = None
     done = 0
     batch_count = 0
+    chunk_no = 0
 
     try:
-        for kind, key in work:
-            # rotate profiles
-            profile = profiles[done % len(profiles)]
+        for start in range(0, len(work), TABS):
+            chunk = work[start:start + TABS]
+            # rotate profiles per chunk
+            profile = profiles[chunk_no % len(profiles)]
+            chunk_no += 1
             if profile != current_profile:
                 if current_profile:
                     stop_browser(current_profile)
@@ -225,34 +293,33 @@ def run(limit=None, once=False):
                         pass
                 driver = connect_selenium(start_data)
                 current_profile = profile
+                handles = open_tabs(driver, TABS)
                 time.sleep(2)
 
-            # lookup + DB update (writes deferred - flushed in batches)
+            # lookups run in parallel tabs; DB writes deferred + batched
             try:
-                if kind == "pfbid":
-                    numeric, fields = lookup_pfbid(driver, key)
-                    author_db.set_defer_commits(True)
-                    save_result("pfbid", key, numeric, fields)
-                    author_db.set_defer_commits(False)
-                else:
-                    fields = lookup_numeric(driver, key)
-                    author_db.set_defer_commits(True)
-                    save_result("numeric", key, None, fields)
-                    author_db.set_defer_commits(False)
-                batch_count += 1
+                results = lookup_batch(driver, handles, chunk)
+                author_db.set_defer_commits(True)
+                for res in results:
+                    if res is None:
+                        continue  # timed out - retried on the next run
+                    kind, key, numeric, fields = res
+                    save_result(kind, key, numeric, fields)
+                    batch_count += 1
+                author_db.set_defer_commits(False)
             except KeyboardInterrupt:
                 raise
             except Exception as e:
                 author_db.set_defer_commits(False)
                 author_db.commit_now()  # flush what we have so far
-                run_log.log(f"⚠️ {key[:25]}... lookup failed, skipped: {str(e)[:60]}")
+                run_log.log(f"⚠️ chunk of {len(chunk)} failed, skipped: {str(e)[:60]}")
 
-            done += 1
+            done += len(chunk)
             if batch_count >= BATCH_SIZE:
                 author_db.commit_now()  # ONE commit for the whole batch
                 batch_count = 0
-                print(f"  💾 flushed batch of {BATCH_SIZE} to DB")
-            time.sleep(WAIT + random.uniform(0, 1))  # pace: 2s + jitter
+                print(f"  💾 flushed batch to DB ({done} processed)")
+            time.sleep(WAIT + random.uniform(0, 1))  # pace per chunk
     except KeyboardInterrupt:
         print("\n⏹️ interrupted - flushing partial results...")
     finally:

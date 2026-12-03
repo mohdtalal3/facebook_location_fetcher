@@ -59,7 +59,8 @@ sources:        source_id (PK), type (group/page), name, url, brand
 author_sources: (user_id, source_id) PK, first_seen, last_seen, sightings
 scraped_posts:  post_id (PK), post_type, scraped_at     ← dedup, prevents re-scraping
 pfbid_map:      pfbid (PK) → numeric_id                  ← repeat sightings = 0 requests
-brand_summary:  brand (PK), authors, located, pending, sources, comments
+brand_summary:  brand (PK), authors, done, pending, no_location,
+                pfbid_failed, numeric_ids, sources, comments   ← status-based counts
 source_summary: source_id (PK), name, type, brand, authors
                 ← precomputed for the dashboard. Refreshed ONLY by pg_cron
                   (job 'refresh-brand-summary', every 30 min, function
@@ -131,7 +132,8 @@ SUPABASE_URL/KEYS    REST client creds (NOT used by the data layer — raw Postg
 ADS_POWER            AdsPower API key (browser filler)
 PROFILE              AdsPower profile id (browser filler)
 ADSPOWER_API_BASE    http://local.adspower.net:50325
-ADSPOWER_WAIT        seconds between browser visits (default 2)
+ADSPOWER_WAIT        seconds between batches of tabs (default 2)
+ADSPOWER_TABS        pages loaded in parallel tabs per batch (default 1 = one at a time)
 ```
 
 ## COMMANDS
@@ -141,7 +143,7 @@ python facebook_ui.py                 GUI (scraping)
 python location_filler.py             logged-out filler (continuous; --once = single pass)
 python ads_power_filler.py            logged-in browser filler (continuous)
 python ads_power_filler.py --id <id>  test ONE author (pfbid or numeric)
-python ads_power_filler.py --limit 50 --once
+python ads_power_filler.py --limit 50 --once   (ADSPOWER_TABS=N = pages loaded at once, default 1)
 python export_csv.py --brand aldi     REMOVED — use the dashboard Exports page
 python stats.py                       5-line DB stats
 python migrate_to_supabase.py fb_authors.db   one-time SQLite migration

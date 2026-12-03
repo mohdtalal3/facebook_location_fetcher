@@ -115,7 +115,7 @@ small { font-weight: 400; }
 
 /* ---------- stat cards ---------- */
 .stat-grid {
-  display: grid; grid-template-columns: repeat(4, 1fr); gap: 16px;
+  display: grid; grid-template-columns: repeat(3, 1fr); gap: 16px;
   margin-bottom: 20px;
 }
 .stat { display: flex; flex-direction: column; gap: 2px; padding: 16px 18px; }

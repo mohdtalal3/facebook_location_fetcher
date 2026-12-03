@@ -56,13 +56,15 @@ ALTER TABLE authors ADD COLUMN IF NOT EXISTS last_comment_date TEXT;
 ALTER TABLE sources ADD COLUMN IF NOT EXISTS brand TEXT;
 
 -- precomputed per-brand aggregates for the client dashboard
--- (refreshed by dashboard/db.py at most every 5 minutes, so page
--- loads never scan the full authors/author_sources tables)
+-- (refreshed by pg_cron job 'refresh-brand-summary' every 30 min,
+-- so page loads never scan the full authors/author_sources tables)
 CREATE TABLE IF NOT EXISTS brand_summary (
     brand        TEXT PRIMARY KEY,
     authors      INTEGER NOT NULL DEFAULT 0,
-    located      INTEGER NOT NULL DEFAULT 0,
+    done         INTEGER NOT NULL DEFAULT 0,
     pending      INTEGER NOT NULL DEFAULT 0,
+    no_location  INTEGER NOT NULL DEFAULT 0,
+    pfbid_failed INTEGER NOT NULL DEFAULT 0,
     sources      INTEGER NOT NULL DEFAULT 0,
     comments     BIGINT  NOT NULL DEFAULT 0,
     refreshed_at TEXT

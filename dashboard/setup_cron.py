@@ -17,12 +17,22 @@ FUNCTION_SQL = """
 CREATE TABLE IF NOT EXISTS brand_summary (
     brand        TEXT PRIMARY KEY,
     authors      INTEGER NOT NULL DEFAULT 0,
-    located      INTEGER NOT NULL DEFAULT 0,
+    done         INTEGER NOT NULL DEFAULT 0,
     pending      INTEGER NOT NULL DEFAULT 0,
+    no_location  INTEGER NOT NULL DEFAULT 0,
+    pfbid_failed INTEGER NOT NULL DEFAULT 0,
+    numeric_ids  INTEGER NOT NULL DEFAULT 0,
     sources      INTEGER NOT NULL DEFAULT 0,
     comments     BIGINT  NOT NULL DEFAULT 0,
     refreshed_at TEXT
 );
+
+-- migrate older brand_summary (located -> status-based columns)
+ALTER TABLE brand_summary ADD COLUMN IF NOT EXISTS done INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE brand_summary ADD COLUMN IF NOT EXISTS no_location INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE brand_summary ADD COLUMN IF NOT EXISTS pfbid_failed INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE brand_summary ADD COLUMN IF NOT EXISTS numeric_ids INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE brand_summary DROP COLUMN IF EXISTS located;
 
 CREATE TABLE IF NOT EXISTS source_summary (
     source_id    TEXT PRIMARY KEY,
@@ -52,10 +62,13 @@ BEGIN
 
     DELETE FROM brand_summary;
     INSERT INTO brand_summary
-        (brand, authors, located, pending, sources, comments, refreshed_at)
+        (brand, authors, done, pending, no_location, pfbid_failed, numeric_ids, sources, comments, refreshed_at)
     SELECT b.brand, COUNT(*),
-           COUNT(*) FILTER (WHERE au.location IS NOT NULL AND au.location <> ''),
-           COUNT(*) FILTER (WHERE au.location IS NULL),
+           COUNT(*) FILTER (WHERE au.status = 'done'),
+           COUNT(*) FILTER (WHERE au.status = 'pending'),
+           COUNT(*) FILTER (WHERE au.status = 'no_location'),
+           COUNT(*) FILTER (WHERE au.status = 'pfbid_failed'),
+           COUNT(*) FILTER (WHERE au.user_id NOT LIKE 'pfbid%'),
            (SELECT COUNT(*) FROM sources s2 WHERE LOWER(s2.brand) = b.brand),
            COALESCE(SUM(au.comment_count), 0),
            to_char(now(), 'YYYY-MM-DD"T"HH24:MI:SS')
