@@ -70,7 +70,7 @@ def brand_list():
 
 def recent_sources(limit=10, brand=None):
     """Top sources by author volume, from source_summary (precomputed)."""
-    rows = _q("SELECT source_id, name, type, brand, authors FROM source_summary "
+    rows = _q("SELECT source_id, url, type, brand, authors FROM source_summary "
               "ORDER BY authors DESC")
     out = [r for r in rows if not brand or (r[3] or "").lower() == brand]
     return out[:limit]
@@ -91,10 +91,10 @@ def new_authors(days, brand=None):
 
 def search_authors(search=None, brand=None, gender=None, location=None,
                    page=1, per_page=50):
-    """Final numeric-ID authors only (same population as the CSV export)."""
+    """Numeric-ID authors whose status is not pending (same population as the CSV export)."""
     # LEFT(user_id,5) instead of LIKE 'pfbid%': a literal % breaks psycopg2
     # interpolation when params are passed (author_db gotcha #19)
-    where = ["LEFT(a.user_id, 5) <> 'pfbid'", "a.location IS NOT NULL"]
+    where = ["LEFT(a.user_id, 5) <> 'pfbid'", "a.status <> 'pending'"]
     params = []
     if search:
         where.append("(a.first_name ILIKE %s OR a.last_name ILIKE %s "
@@ -120,7 +120,7 @@ def search_authors(search=None, brand=None, gender=None, location=None,
         f"""
         SELECT a.user_id, a.first_name, a.last_name, a.gender, a.location,
                a.last_comment_date, a.comment_count,
-               (SELECT string_agg(COALESCE(s.name, s.type), ', ')
+               (SELECT array_agg(DISTINCT COALESCE(NULLIF(s.url, ''), CASE WHEN s.type = 'group' THEN 'https://www.facebook.com/groups/' || s.source_id ELSE 'https://www.facebook.com/' || s.source_id END))
                 FROM author_sources x JOIN sources s ON s.source_id = x.source_id
                 WHERE x.user_id = a.user_id) AS sources
         FROM authors a
@@ -144,41 +144,67 @@ def gender_options(brand=None):
     return [r[0] for r in _q(sql, params)]
 
 
-def export_rows(brand=None):
-    """Same query shape as export_csv.py: final numeric-ID authors."""
-    brand_join, params = "", []
+SRC_URL_SQL = ("COALESCE(NULLIF(s.url, ''), CASE WHEN s.type = 'group' "
+               "THEN 'https://www.facebook.com/groups/' || s.source_id "
+               "ELSE 'https://www.facebook.com/' || s.source_id END)")
+
+
+def export_count(brand=None):
+    """Rows the export will contain (numeric-ID authors, status not pending)."""
     if brand:
-        brand_join = (" AND a.user_id IN (SELECT x.user_id FROM author_sources x "
-                      "JOIN sources s ON s.source_id = x.source_id "
-                      "WHERE LOWER(s.brand) = %s)")
-        params.append(brand)
-    rows = _q(
-        "SELECT a.user_id, a.first_name, a.last_name, a.gender, a.location, "
-        "a.status, a.last_comment_date, a.comment_count, a.updated_at "
-        "FROM authors a WHERE LEFT(a.user_id, 5) <> 'pfbid' "
-        "AND a.location IS NOT NULL" + brand_join +
-        " ORDER BY a.comment_count DESC, a.user_id",
-        params,
-    )
-    squery = ("SELECT x.user_id, s.name, s.type, s.source_id, s.brand "
-              "FROM author_sources x JOIN sources s ON s.source_id = x.source_id")
-    sparams = []
-    if brand:
-        squery += " WHERE LOWER(s.brand) = %s"
-        sparams = [brand]
-    sources_map = {}
-    for uid, name, stype, sid, sbrand in _q(squery, sparams):
-        label = name or stype or "unknown"
-        src = f"{label} ({stype} {sid})"
-        if sbrand:
-            src += f" [{sbrand}]"
-        sources_map.setdefault(uid, []).append(src)
-    return rows, sources_map
+        return brand_export_count(brand)
+    return _q("SELECT COUNT(*) FROM authors a WHERE LEFT(a.user_id, 5) <> 'pfbid' "
+              "AND a.status <> 'pending'")[0][0]
+
+
+def export_chunks(brand=None, chunk=10000):
+    """Export population in pages, so 500k+ rows never sit in memory:
+    numeric-ID authors with any status except pending, ordered by
+    comment_count DESC, user_id. Keyset pagination (no OFFSET scans).
+    Yields (rows, sources_map, brands_map) per page; source URLs are
+    fetched only for the user_ids on that page."""
+    last = None  # (comment_count, user_id) of the previous page
+    while True:
+        where = ["LEFT(a.user_id, 5) <> 'pfbid'", "a.status <> 'pending'"]
+        params = []
+        if brand:
+            where.append("a.user_id IN (SELECT x.user_id FROM author_sources x "
+                         "JOIN sources s ON s.source_id = x.source_id "
+                         "WHERE LOWER(s.brand) = %s)")
+            params.append(brand)
+        if last:
+            where.append("(a.comment_count < %s OR "
+                         "(a.comment_count = %s AND a.user_id > %s))")
+            params += [last[0], last[0], last[1]]
+        rows = _q(
+            "SELECT a.user_id, a.first_name, a.last_name, a.gender, a.location, "
+            "a.status, a.last_comment_date, a.comment_count, a.updated_at "
+            "FROM authors a WHERE " + " AND ".join(where) +
+            " ORDER BY a.comment_count DESC, a.user_id LIMIT %s",
+            params + [chunk])
+        if not rows:
+            return
+        squery = ("SELECT x.user_id, " + SRC_URL_SQL + ", s.brand "
+                  "FROM author_sources x JOIN sources s ON s.source_id = x.source_id "
+                  "WHERE x.user_id = ANY(%s)")
+        sparams = [[r[0] for r in rows]]
+        if brand:
+            squery += " AND LOWER(s.brand) = %s"
+            sparams.append(brand)
+        sources_map, brands_map = {}, {}
+        for uid, url, sbrand in _q(squery, sparams):
+            sources_map.setdefault(uid, []).append(url)
+            if sbrand:
+                brands_map.setdefault(uid, set()).add(sbrand)
+        yield rows, sources_map, brands_map
+        if len(rows) < chunk:
+            return
+        last = (rows[-1][7], rows[-1][0])
 
 
 def brand_export_count(brand):
     return _q(
         "SELECT COUNT(*) FROM authors a WHERE LEFT(a.user_id, 5) <> 'pfbid' "
-        "AND a.location IS NOT NULL AND a.user_id IN "
+        "AND a.status <> 'pending' AND a.user_id IN "
         "(SELECT x.user_id FROM author_sources x JOIN sources s "
         "ON s.source_id = x.source_id WHERE LOWER(s.brand) = %s)", (brand,))[0][0]

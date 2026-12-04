@@ -41,7 +41,16 @@
           <td class="mono">{{ uid }}</td>
           <td>{{ gender|capitalize if gender else '&ndash;' }}</td>
           <td>{{ loc if loc else '&ndash;' }}</td>
-          <td class="muted-cell">{{ srcs or '&ndash;' }}</td>
+          <td class="muted-cell">
+            {% if srcs %}
+              {% for u in srcs[:2] %}<a class="src-link" href="{{ u }}" target="_blank" rel="noopener">{{ u|replace("https://www.facebook.com/", "") }}</a>{% endfor %}
+              {% if srcs|length > 2 %}
+              <details class="src-more"><summary>+{{ srcs|length - 2 }} more</summary>
+                {% for u in srcs[2:] %}<a class="src-link" href="{{ u }}" target="_blank" rel="noopener">{{ u|replace("https://www.facebook.com/", "") }}</a>{% endfor %}
+              </details>
+              {% endif %}
+            {% else %}&ndash;{% endif %}
+          </td>
           <td>{{ last_date|fmt_date }}</td>
           <td class="num strong">{{ count|fmt_num }}</td>
         </tr>

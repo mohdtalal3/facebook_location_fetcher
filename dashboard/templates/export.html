@@ -1,25 +1,87 @@
 {% extends "base.html" %}
-{% block title %}Exports{% endblock %}
+{% block title %}Exports<script>
+(function () {
+  var panel = document.getElementById('export-progress');
+  var bar = document.getElementById('export-bar');
+  var text = document.getElementById('export-text');
+  var title = document.getElementById('export-title');
+  var dl = document.getElementById('export-download');
+  var timer = null;
+  function fmt(n) { return Number(n).toLocaleString(); }
+  function store(id) { try { id ? sessionStorage.setItem('exportJob', id) : sessionStorage.removeItem('exportJob'); } catch (e) {} }
+
+  function poll(id) {
+    fetch('{{ url_for("export_status", jid="JOB") }}'.replace('JOB', id))
+      .then(function (r) { return r.json(); })
+      .then(function (j) {
+        if (j.status === 'missing') { store(null); panel.hidden = true; return; }
+        var pct = j.total ? Math.min(99, Math.floor(100 * j.done / j.total)) : 0;
+        if (j.status === 'running') {
+          bar.style.width = pct + '%';
+          text.textContent = fmt(j.done) + ' / ' + fmt(j.total) + ' rows (' + pct + '%)';
+          timer = setTimeout(function () { poll(id); }, 5000);
+        } else if (j.status === 'done') {
+          bar.style.width = '100%';
+          title.textContent = 'Export ready';
+          text.textContent = fmt(j.total) + ' rows prepared.';
+          dl.href = j.url; dl.hidden = false;
+          store(null);
+        } else {
+          title.textContent = 'Export failed';
+          text.textContent = j.error || 'Something went wrong - please try again.';
+          store(null);
+        }
+      })
+      .catch(function () { timer = setTimeout(function () { poll(id); }, 5000); });
+  }
+
+  function start(brand) {
+    clearTimeout(timer);
+    panel.hidden = false; dl.hidden = true;
+    title.textContent = 'Preparing export\u2026';
+    bar.style.width = '0%'; text.textContent = 'Starting\u2026';
+    var body = new URLSearchParams({brand: brand});
+    fetch('{{ url_for("export_start") }}', {method: 'POST', body: body})
+      .then(function (r) { return r.json(); })
+      .then(function (j) {
+        if (j.error) { title.textContent = 'Export failed'; text.textContent = j.error; return; }
+        store(j.id); poll(j.id);
+      });
+  }
+
+  document.querySelectorAll('.js-export').forEach(function (btn) {
+    btn.addEventListener('click', function () {
+      var brand = btn.dataset.brandSelect
+        ? btn.closest('form').querySelector('select').value
+        : btn.dataset.brand;
+      start(brand);
+    });
+  });
+
+  try { var saved = sessionStorage.getItem('exportJob'); if (saved) { panel.hidden = false; poll(saved); } } catch (e) {}
+})();
+</script>
+{% endblock %}
 {% block content %}
 <header class="page-head">
   <div>
     <h1>Exports</h1>
-    <p class="sub">Download author lists as CSV. Files contain final records only &mdash; numeric IDs with the location check completed, sorted by comment count.</p>
+    <p class="sub">Download author lists as CSV. Large exports (over 50,000 rows) download as a zip of CSV parts. Files contain every author with a numeric ID whose status is not pending (done, no location, etc.), sorted by comment count.</p>
   </div>
 </header>
 
 <section class="card export-card">
   <div class="card-head"><h2>Per-brand export</h2></div>
-  <form method="get" action="{{ url_for('export_csv') }}" class="export-form">
+  <form class="export-form" onsubmit="return false">
     <select name="brand" aria-label="Brand">
       {% for b in brands %}
       <option value="{{ b }}" {{ 'selected' if b == nav_brand }}>{{ b|capitalize }} &mdash; {{ counts[b]|fmt_num }} rows</option>
       {% endfor %}
       {% if not brands %}<option value="">No brands available yet</option>{% endif %}
     </select>
-    <button type="submit" class="btn btn-primary" {{ 'disabled' if not brands }}>
+    <button type="button" class="btn btn-primary js-export" data-brand-select="1" {{ 'disabled' if not brands }}>
       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v12"/><path d="m7 10 5 5 5-5"/><path d="M4 19h16"/></svg>
-      Download CSV
+      Prepare export
     </button>
   </form>
   <p class="muted small">Columns: author ID, name, gender, brand, location, status, last comment date, comment count, sources, last updated.</p>
@@ -28,10 +90,17 @@
 <section class="card export-card">
   <div class="card-head"><h2>Full export</h2></div>
   <p class="muted">All final authors across every brand. The brand column lists each author's brands.</p>
-  <a class="btn btn-primary" href="{{ url_for('export_csv') }}">
+  <button type="button" class="btn btn-primary js-export" data-brand="">
     <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v12"/><path d="m7 10 5 5 5-5"/><path d="M4 19h16"/></svg>
-    Download all brands
-  </a>
+    Prepare export for all brands
+  </button>
+</section>
+
+<section class="card export-card" id="export-progress" hidden>
+  <div class="card-head"><h2 id="export-title">Preparing export&hellip;</h2></div>
+  <div class="meter"><div class="meter-fill" id="export-bar" style="width: 0%"></div></div>
+  <p class="muted small" id="export-text">Starting&hellip;</p>
+  <a class="btn btn-primary" id="export-download" href="#" hidden>Download</a>
 </section>
 
 <section class="card">
@@ -47,4 +116,66 @@
     </tbody>
   </table>
 </section>
+<script>
+(function () {
+  var panel = document.getElementById('export-progress');
+  var bar = document.getElementById('export-bar');
+  var text = document.getElementById('export-text');
+  var title = document.getElementById('export-title');
+  var dl = document.getElementById('export-download');
+  var timer = null;
+  function fmt(n) { return Number(n).toLocaleString(); }
+  function store(id) { try { id ? sessionStorage.setItem('exportJob', id) : sessionStorage.removeItem('exportJob'); } catch (e) {} }
+
+  function poll(id) {
+    fetch('{{ url_for("export_status", jid="JOB") }}'.replace('JOB', id))
+      .then(function (r) { return r.json(); })
+      .then(function (j) {
+        if (j.status === 'missing') { store(null); panel.hidden = true; return; }
+        var pct = j.total ? Math.min(99, Math.floor(100 * j.done / j.total)) : 0;
+        if (j.status === 'running') {
+          bar.style.width = pct + '%';
+          text.textContent = fmt(j.done) + ' / ' + fmt(j.total) + ' rows (' + pct + '%)';
+          timer = setTimeout(function () { poll(id); }, 5000);
+        } else if (j.status === 'done') {
+          bar.style.width = '100%';
+          title.textContent = 'Export ready';
+          text.textContent = fmt(j.total) + ' rows prepared.';
+          dl.href = j.url; dl.hidden = false;
+          store(null);
+        } else {
+          title.textContent = 'Export failed';
+          text.textContent = j.error || 'Something went wrong - please try again.';
+          store(null);
+        }
+      })
+      .catch(function () { timer = setTimeout(function () { poll(id); }, 5000); });
+  }
+
+  function start(brand) {
+    clearTimeout(timer);
+    panel.hidden = false; dl.hidden = true;
+    title.textContent = 'Preparing export\u2026';
+    bar.style.width = '0%'; text.textContent = 'Starting\u2026';
+    var body = new URLSearchParams({brand: brand});
+    fetch('{{ url_for("export_start") }}', {method: 'POST', body: body})
+      .then(function (r) { return r.json(); })
+      .then(function (j) {
+        if (j.error) { title.textContent = 'Export failed'; text.textContent = j.error; return; }
+        store(j.id); poll(j.id);
+      });
+  }
+
+  document.querySelectorAll('.js-export').forEach(function (btn) {
+    btn.addEventListener('click', function () {
+      var brand = btn.dataset.brandSelect
+        ? btn.closest('form').querySelector('select').value
+        : btn.dataset.brand;
+      start(brand);
+    });
+  });
+
+  try { var saved = sessionStorage.getItem('exportJob'); if (saved) { panel.hidden = false; poll(saved); } } catch (e) {}
+})();
+</script>
 {% endblock %}

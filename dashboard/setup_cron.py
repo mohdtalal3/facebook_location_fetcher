@@ -33,10 +33,12 @@ ALTER TABLE brand_summary ADD COLUMN IF NOT EXISTS no_location INTEGER NOT NULL 
 ALTER TABLE brand_summary ADD COLUMN IF NOT EXISTS pfbid_failed INTEGER NOT NULL DEFAULT 0;
 ALTER TABLE brand_summary ADD COLUMN IF NOT EXISTS numeric_ids INTEGER NOT NULL DEFAULT 0;
 ALTER TABLE brand_summary DROP COLUMN IF EXISTS located;
+ALTER TABLE source_summary ADD COLUMN IF NOT EXISTS url TEXT;
 
 CREATE TABLE IF NOT EXISTS source_summary (
     source_id    TEXT PRIMARY KEY,
     name         TEXT,
+    url          TEXT,
     type         TEXT,
     brand        TEXT,
     authors      INTEGER NOT NULL DEFAULT 0,
@@ -53,8 +55,12 @@ BEGIN
     SET LOCAL statement_timeout = '10min';
 
     DELETE FROM source_summary;
-    INSERT INTO source_summary (source_id, name, type, brand, authors, refreshed_at)
-    SELECT s.source_id, s.name, s.type, s.brand, COUNT(a.user_id),
+    INSERT INTO source_summary (source_id, name, url, type, brand, authors, refreshed_at)
+    SELECT s.source_id, s.name,
+           COALESCE(NULLIF(s.url, ''), CASE WHEN s.type = 'group'
+               THEN 'https://www.facebook.com/groups/' || s.source_id
+               ELSE 'https://www.facebook.com/' || s.source_id END),
+           s.type, s.brand, COUNT(a.user_id),
            to_char(now(), 'YYYY-MM-DD"T"HH24:MI:SS')
     FROM sources s
     LEFT JOIN author_sources a ON a.source_id = s.source_id

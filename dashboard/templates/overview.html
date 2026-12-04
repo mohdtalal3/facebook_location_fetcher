@@ -75,12 +75,12 @@
   <div class="card-head"><h2>Sources</h2><span class="muted">groups & pages by author volume</span></div>
   <table class="table">
     <thead>
-      <tr><th>Name</th><th>Type</th><th>Brand</th><th class="num">Authors</th></tr>
+      <tr><th>Source URL</th><th>Type</th><th>Brand</th><th class="num">Authors</th></tr>
     </thead>
     <tbody>
-      {% for sid, name, stype, sbrand, n in sources %}
+      {% for sid, url, stype, sbrand, n in sources %}
       <tr>
-        <td class="strong">{{ name or sid }}</td>
+        <td class="strong url-cell"><a href="{{ url }}" target="_blank" rel="noopener">{{ url|replace("https://www.facebook.com/", "") }}</a></td>
         <td><span class="pill {{ 'pill-group' if stype == 'group' else 'pill-page' }}">{{ stype or 'unknown' }}</span></td>
         <td>{% if sbrand %}<span class="brand-tag">{{ sbrand|capitalize }}</span>{% else %}&ndash;{% endif %}</td>
         <td class="num">{{ n|fmt_num }}</td>

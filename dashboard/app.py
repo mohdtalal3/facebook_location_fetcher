@@ -14,10 +14,15 @@ import io
 import os
 import secrets
 import sys
+import tempfile
+import threading
+import time
+import uuid
+import zipfile
 from datetime import date, datetime
 from functools import wraps
 
-from flask import (Flask, Response, flash, redirect, render_template,
+from flask import (Flask, Response, flash, jsonify, send_file, redirect, render_template,
                    request, session, url_for)
 
 DASH_DIR = os.path.dirname(os.path.abspath(__file__))
@@ -182,33 +187,219 @@ def export_page():
                            brand=brand, counts=counts)
 
 
+EXPORT_HEADER = ["user_id", "first_name", "last_name", "gender", "brand",
+                 "location", "status", "last_comment_date",
+                 "comment_count", "sources", "updated_at"]
+PART_ROWS = 50_000  # rows per CSV file; bigger exports become a zip of parts
+
+
+class _Sink:
+    """Unseekable write target: ZipFile pushes bytes here and the
+    generator drains them, so the zip streams out as it is built."""
+    def __init__(self):
+        self.buf, self.pos = [], 0
+
+    def write(self, b):
+        self.buf.append(bytes(b))
+        self.pos += len(b)
+        return len(b)
+
+    def tell(self):
+        return self.pos
+
+    def flush(self):
+        pass
+
+    def drain(self):
+        data, self.buf = b"".join(self.buf), []
+        return data
+
+
+def _csv_lines(brand):
+    """Yield CSV rows (lists), paging through the DB."""
+    for rows, sources_map, brands_map in db.export_chunks(brand or None):
+        for r in rows:
+            srcs = sources_map.get(r[0], [])
+            brand_label = brand or ", ".join(sorted(brands_map.get(r[0], [])))
+            yield [r[0], r[1], r[2], r[3], brand_label, r[4] or "",
+                   r[5] or "", r[6] or "", r[7], "; ".join(srcs), r[8]]
+
+
+def _csv_bytes(rows):
+    buf = io.StringIO()
+    csv.writer(buf).writerows(rows)
+    return buf.getvalue().encode("utf-8")
+
+
+def _stream_plain(brand):
+    yield b"\xef\xbb\xbf" + _csv_bytes([EXPORT_HEADER])  # BOM for Excel
+    batch = []
+    for row in _csv_lines(brand):
+        batch.append(row)
+        if len(batch) >= 5000:
+            yield _csv_bytes(batch)
+            batch = []
+    if batch:
+        yield _csv_bytes(batch)
+
+
+def _stream_zip(brand, stem):
+    sink = _Sink()
+    with zipfile.ZipFile(sink, "w", zipfile.ZIP_DEFLATED) as zf:
+        part, member, in_part, batch = 0, None, 0, []
+
+        def flush_batch():
+            nonlocal batch
+            if batch:
+                member.write(_csv_bytes(batch))
+                batch = []
+
+        for row in _csv_lines(brand):
+            if member is None:
+                part += 1
+                member = zf.open(f"{stem}_part{part}.csv", "w", force_zip64=True)
+                member.write(b"\xef\xbb\xbf" + _csv_bytes([EXPORT_HEADER]))
+                in_part = 0
+            batch.append(row)
+            in_part += 1
+            if len(batch) >= 5000:
+                flush_batch()
+                yield sink.drain()
+            if in_part >= PART_ROWS:
+                flush_batch()
+                member.close()
+                member = None
+                yield sink.drain()
+        if member is not None:
+            flush_batch()
+            member.close()
+    yield sink.drain()  # central directory
+
+
 @app.route("/export.csv")
 @login_required
 def export_csv():
     brands, brand = brand_ctx()
-    rows, sources_map = db.export_rows(brand or None)
-    buf = io.StringIO()
-    writer = csv.writer(buf)
-    writer.writerow(["user_id", "first_name", "last_name", "gender", "brand",
-                     "location", "status", "last_comment_date",
-                     "comment_count", "sources", "updated_at"])
-    for r in rows:
-        srcs = sources_map.get(r[0], [])
-        if brand:
-            brand_label = brand
+    stem = f"authors_{(brand or 'all').replace(' ', '_')}_{date.today().isoformat()}"
+    if db.export_count(brand or None) <= PART_ROWS:
+        body, mime, name = _stream_plain(brand), "text/csv", f"{stem}.csv"
+    else:
+        body, mime, name = _stream_zip(brand, stem), "application/zip", f"{stem}.zip"
+    return Response(body, mimetype=mime, headers={
+        "Content-Disposition": f"attachment; filename={name}",
+        "X-Accel-Buffering": "no"})
+
+
+# ---------- background export jobs (progress bar on the Export page) ----------
+
+EXPORT_DIR = os.path.join(tempfile.gettempdir(), "fb_dashboard_exports")
+EXPORT_KEEP_SECONDS = 24 * 3600
+JOBS = {}  # job id -> state dict (in memory: single-process, single-user app)
+JOBS_LOCK = threading.Lock()
+
+
+def _run_export_job(job_id):
+    job = JOBS[job_id]
+    brand = job["brand"]
+    stem = f"authors_{(brand or 'all').replace(' ', '_')}_{date.today().isoformat()}"
+    try:
+        os.makedirs(EXPORT_DIR, exist_ok=True)
+        single = job["total"] <= PART_ROWS
+        name = f"{stem}.csv" if single else f"{stem}.zip"
+        path = os.path.join(EXPORT_DIR, f"{job_id}_{name}")
+
+        if single:
+            with open(path, "w", newline="", encoding="utf-8") as f:
+                w = csv.writer(f)
+                f.write("\ufeff")
+                w.writerow(EXPORT_HEADER)
+                for row in _csv_lines(brand):
+                    w.writerow(row)
+                    job["done"] += 1
         else:
-            brand_label = ", ".join(sorted(
-                {s.split("[")[-1].rstrip("]") for s in srcs if "[" in s}))
-        writer.writerow([r[0], r[1], r[2], r[3], brand_label, r[4] or "",
-                         r[5] or "", r[6] or "", r[7], "; ".join(srcs), r[8]])
-    buf.seek(0)
-    name = f"authors_{brand}_{date.today().isoformat()}.csv" if brand \
-        else f"authors_all_{date.today().isoformat()}.csv"
-    data = buf.getvalue().encode("utf-8-sig")
-    return Response(
-        data, mimetype="text/csv",
-        headers={"Content-Disposition": f"attachment; filename={name}",
-                 "Content-Length": str(len(data))})
+            with zipfile.ZipFile(path, "w", zipfile.ZIP_DEFLATED) as zf:
+                part, member, buf, w, in_part = 0, None, None, None, 0
+                for row in _csv_lines(brand):
+                    if member is None:
+                        part += 1
+                        member = zf.open(f"{stem}_part{part}.csv", "w", force_zip64=True)
+                        buf = io.StringIO()
+                        w = csv.writer(buf)
+                        buf.write("\ufeff")
+                        w.writerow(EXPORT_HEADER)
+                        in_part = 0
+                    w.writerow(row)
+                    in_part += 1
+                    job["done"] += 1
+                    if in_part % 5000 == 0 or in_part >= PART_ROWS:
+                        member.write(buf.getvalue().encode("utf-8"))
+                        buf.seek(0)
+                        buf.truncate()
+                    if in_part >= PART_ROWS:
+                        member.close()
+                        member = None
+                if member is not None:
+                    member.write(buf.getvalue().encode("utf-8"))
+                    member.close()
+        job.update(path=path, name=name, status="done")
+    except Exception as e:  # shown to the user, job can be retried
+        job.update(status="error", error=str(e)[:200])
+
+
+def _cleanup_exports():
+    cutoff = time.time() - EXPORT_KEEP_SECONDS
+    with JOBS_LOCK:
+        for jid in [j for j, v in JOBS.items() if v["started"] < cutoff]:
+            path = JOBS.pop(jid).get("path")
+            if path and os.path.exists(path):
+                os.remove(path)
+    if os.path.isdir(EXPORT_DIR):
+        for f in os.listdir(EXPORT_DIR):
+            fp = os.path.join(EXPORT_DIR, f)
+            if os.path.getmtime(fp) < cutoff:
+                os.remove(fp)
+
+
+@app.route("/export/start", methods=["POST"])
+@login_required
+def export_start():
+    brands = db.brand_list()
+    brand = (request.form.get("brand") or "").strip().lower()
+    if brand and brand not in brands:
+        return jsonify(error="Unknown brand"), 400
+    _cleanup_exports()
+    with JOBS_LOCK:
+        for jid, j in JOBS.items():  # reuse a running job for the same brand
+            if j["brand"] == brand and j["status"] == "running":
+                return jsonify(id=jid, total=j["total"])
+        jid = uuid.uuid4().hex[:12]
+        JOBS[jid] = {"brand": brand, "status": "running", "done": 0,
+                     "total": db.export_count(brand or None),
+                     "started": time.time(), "path": None, "name": None,
+                     "error": None}
+    threading.Thread(target=_run_export_job, args=(jid,), daemon=True).start()
+    return jsonify(id=jid, total=JOBS[jid]["total"])
+
+
+@app.route("/export/status/<jid>")
+@login_required
+def export_status(jid):
+    j = JOBS.get(jid)
+    if not j:
+        return jsonify(status="missing"), 404
+    return jsonify(status=j["status"], done=j["done"], total=j["total"],
+                   error=j["error"],
+                   url=url_for("export_download", jid=jid) if j["status"] == "done" else None)
+
+
+@app.route("/export/download/<jid>")
+@login_required
+def export_download(jid):
+    j = JOBS.get(jid)
+    if not j or j["status"] != "done" or not os.path.exists(j["path"]):
+        flash("That export has expired - please start it again.")
+        return redirect(url_for("export_page"))
+    return send_file(j["path"], as_attachment=True, download_name=j["name"])
 
 
 if __name__ == "__main__":
