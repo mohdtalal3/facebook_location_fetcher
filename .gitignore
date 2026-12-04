@@ -47,3 +47,6 @@ login.py
 
 # Installed agent skills
 .agents/
+
+# Flask session key (use DASHBOARD_SECRET_KEY in .env)
+dashboard/.secret_key
