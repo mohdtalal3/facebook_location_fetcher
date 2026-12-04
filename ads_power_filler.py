@@ -47,6 +47,13 @@ LOAD_TIMEOUT = 25  # max seconds to wait for a batch of tabs to finish loading
 PAGE_LOAD_WAIT = 0  # DEBUG: no render wait (user debugging)
 BATCH_SIZE = 50     # DB writes are deferred and flushed together
 
+# Rest schedule (anti-ban pacing). A "batch" = BATCH_SIZE authors saved.
+BATCH_PAUSE = (10, 15)        # seconds, random, after every batch
+LONG_PAUSE_EVERY = 10         # batches ...
+LONG_PAUSE = 5 * 60           # ... then rest this many seconds
+HOURLY_REST_AFTER = 3 * 3600  # after this much running time ...
+HOURLY_REST = (10 * 60, 15 * 60)  # ... rest a random 10-15 minutes
+
 
 # ---------------- AdsPower local API ----------------
 
@@ -254,6 +261,15 @@ def build_work_list():
     return work
 
 
+def _rest_between_batches(batches):
+    secs = random.uniform(*BATCH_PAUSE)
+    print(f"  ⏸️ batch pause {secs:.0f}s")
+    time.sleep(secs)
+    if batches % LONG_PAUSE_EVERY == 0:
+        print(f"  😴 {batches} batches done - resting {LONG_PAUSE // 60} min")
+        time.sleep(LONG_PAUSE)
+
+
 def run(limit=None, once=False):
     profiles = [p.strip() for p in PROFILES_ENV.split(",") if p.strip()]
     if not profiles:
@@ -274,6 +290,8 @@ def run(limit=None, once=False):
     done = 0
     batch_count = 0
     chunk_no = 0
+    batches = 0
+    last_rest = time.time()
 
     try:
         for start in range(0, len(work), TABS):
@@ -318,7 +336,14 @@ def run(limit=None, once=False):
             if batch_count >= BATCH_SIZE:
                 author_db.commit_now()  # ONE commit for the whole batch
                 batch_count = 0
-                print(f"  💾 flushed batch to DB ({done} processed)")
+                batches += 1
+                print(f"  💾 flushed batch {batches} to DB ({done} processed)")
+                _rest_between_batches(batches)
+                if time.time() - last_rest >= HOURLY_REST_AFTER:
+                    secs = random.uniform(*HOURLY_REST)
+                    print(f"  😴 running for {HOURLY_REST_AFTER // 3600}h - resting {secs / 60:.1f} min")
+                    time.sleep(secs)
+                    last_rest = time.time()
             time.sleep(WAIT + random.uniform(0, 1))  # pace per chunk
     except KeyboardInterrupt:
         print("\n⏹️ interrupted - flushing partial results...")
