@@ -96,8 +96,7 @@ def select_brand():
         brand = request.form.get("brand", "").strip().lower()
         session["brand"] = brand if brand in brands else ""
         return redirect(nxt)
-    counts = {b: db.brand_export_count(b) for b in brands}
-    return render_template("select_brand.html", brands=brands, counts=counts, next=nxt)
+    return render_template("select_brand.html", brands=brands, next=nxt)
 
 
 @app.route("/logout")
@@ -182,7 +181,7 @@ def authors():
 @login_required
 def export_page():
     brands, brand = brand_ctx()
-    counts = {b: db.brand_export_count(b) for b in brands}
+    counts = db.export_counts(brands)
     return render_template("export.html", active="export", brands=brands,
                            brand=brand, counts=counts)
 

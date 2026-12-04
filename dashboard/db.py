@@ -203,8 +203,14 @@ def export_chunks(brand=None, chunk=10000):
 
 
 def brand_export_count(brand):
-    return _q(
-        "SELECT COUNT(*) FROM authors a WHERE LEFT(a.user_id, 5) <> 'pfbid' "
-        "AND a.status <> 'pending' AND a.user_id IN "
-        "(SELECT x.user_id FROM author_sources x JOIN sources s "
-        "ON s.source_id = x.source_id WHERE LOWER(s.brand) = %s)", (brand,))[0][0]
+    """Export row count for a brand: done + no_location, from brand_summary
+    (numeric IDs with any status except pending; pfbid_failed are never
+    numeric, so they are not part of it)."""
+    rows = _q("SELECT done + no_location FROM brand_summary WHERE brand = %s", (brand,))
+    return rows[0][0] if rows else 0
+
+
+def export_counts(brands):
+    """{brand: export rows} for the Export page - one cheap summary read."""
+    got = dict(_q("SELECT brand, done + no_location FROM brand_summary"))
+    return {b: got.get(b, 0) for b in brands}

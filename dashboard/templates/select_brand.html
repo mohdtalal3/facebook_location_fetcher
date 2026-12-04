@@ -15,7 +15,6 @@
     <input type="hidden" name="brand" value="{{ b }}">
     <button type="submit">
       <span class="brand-card-name">{{ b|capitalize }}</span>
-      <span class="brand-card-num">{{ counts[b]|fmt_num }} authors</span>
     </button>
   </form>
   {% else %}
