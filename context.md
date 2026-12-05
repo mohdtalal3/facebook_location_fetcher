@@ -54,7 +54,8 @@ One persistent connection per process, auto-healed (see author_db).
 
 ```
 authors:        user_id (PK, numeric after conversion), first_name, last_name,
-                gender, location, status, last_comment_date, comment_count, updated_at
+                gender, location, status, last_comment_date, comment_count, updated_at,
+                profile_url (resolved link e.g. facebook.com/tammykolden; AdsPower filler only, NULL for older rows)
 sources:        source_id (PK), type (group/page), name, url, brand
 author_sources: (user_id, source_id) PK, first_seen, last_seen, sightings
 scraped_posts:  post_id (PK), post_type, scraped_at     ← dedup, prevents re-scraping

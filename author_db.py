@@ -205,6 +205,22 @@ def set_location(user_id, location):
 
 
 @_retryable
+def set_profile_url(user_id, profile_url):
+    """Store the profile link Facebook resolved to (e.g. facebook.com/tammykolden).
+    Never overwrites an existing url with an empty one."""
+    if not profile_url:
+        return
+    with _lock:
+        conn = _get_conn()
+        cur = conn.cursor()
+        cur.execute("UPDATE authors SET profile_url = %s WHERE user_id = %s",
+                    (profile_url, user_id))
+        cur.close()
+        if not _defer:
+            conn.commit()
+
+
+@_retryable
 def get_numeric_for(pfbid):
     """Return the remembered numeric id for a pfbid, or None."""
     rows = fetch_all("SELECT numeric_id FROM pfbid_map WHERE pfbid = %s", (pfbid,))

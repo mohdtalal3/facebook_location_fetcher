@@ -53,6 +53,7 @@ CREATE INDEX IF NOT EXISTS idx_sources_brand
 -- columns for pre-existing partial tables (safe on fresh databases too)
 ALTER TABLE authors ADD COLUMN IF NOT EXISTS status TEXT;
 ALTER TABLE authors ADD COLUMN IF NOT EXISTS last_comment_date TEXT;
+ALTER TABLE authors ADD COLUMN IF NOT EXISTS profile_url TEXT;  -- resolved link, e.g. facebook.com/tammykolden
 ALTER TABLE sources ADD COLUMN IF NOT EXISTS brand TEXT;
 
 -- precomputed per-brand aggregates for the client dashboard
