@@ -10,7 +10,8 @@ anti-detect browser profiles with Facebook accounts logged in:
 
 Setup (.env, optional - defaults shown):
     ADSPOWER_API_BASE=http://local.adspower.net:50325
-    ADSPOWER_PROFILES=id1,id2,id3     # empty = auto-discover all profiles
+    ADSPOWER_PROFILES=id1,id2,id3     # one Chrome per profile, all run in parallel
+                                      # (empty = auto-discover all profiles)
     ADSPOWER_WAIT=2                   # seconds between batches of tabs
     ADSPOWER_TABS=1                   # pages opened/loaded at once
 
@@ -18,6 +19,7 @@ Usage:
     python ads_power_filler.py            # continuous
     python ads_power_filler.py --once     # single pass over the residual
     python ads_power_filler.py --limit 500
+    python ads_power_filler.py --profiles 3   # use only the first 3 profiles
 """
 import os
 import re
@@ -25,6 +27,8 @@ import sys
 import time
 import json
 import random
+import queue
+import threading
 
 import requests
 from dotenv import load_dotenv
@@ -45,13 +49,14 @@ PROFILES_ENV = os.getenv("ADSPOWER_PROFILES", "").strip() or os.getenv("PROFILE"
 TABS = max(1, int(os.getenv("ADSPOWER_TABS", "1")))  # pages loaded at once
 LOAD_TIMEOUT = 25  # max seconds to wait for a batch of tabs to finish loading
 PAGE_LOAD_WAIT = 0  # DEBUG: no render wait (user debugging)
-BATCH_SIZE = 50     # DB writes are deferred and flushed together
+BATCH_SIZE = 50     # authors a profile saves, then it pushes them to the DB and pauses
+PROFILE_START_GAP = 5  # seconds between launching each profile's browser
 
 # Rest schedule (anti-ban pacing). A "batch" = BATCH_SIZE authors saved.
 BATCH_PAUSE = (10, 15)        # seconds, random, after every batch
 LONG_PAUSE_EVERY = 10         # batches ...
 LONG_PAUSE = 5 * 60           # ... then rest this many seconds
-HOURLY_REST_AFTER = 3 * 3600  # after this much running time ...
+HOURLY_REST_AFTER = 3600      # after this much running time ... (Chrome is closed for the rest)
 HOURLY_REST = (10 * 60, 15 * 60)  # ... rest a random 10-15 minutes
 
 
@@ -293,19 +298,128 @@ def build_work_list():
     return work
 
 
-def _rest_between_batches(batches):
+def _push(buffer, q, tag):
+    """Write one profile's buffered results in ONE short transaction: take
+    the DB lock, write them all, commit, release. Nothing is held open while
+    the browser works, and a failure only affects this profile's batch (its
+    authors go back on the queue)."""
+    if not buffer:
+        return True
+    with author_db._lock:
+        author_db.set_defer_commits(True)
+        try:
+            for r in buffer:
+                save_result(*r)
+            author_db.commit_now()  # one commit; also turns defer off
+            return True
+        except Exception as e:
+            author_db.set_defer_commits(False)
+            try:
+                author_db._conn.rollback()
+            except Exception:
+                pass
+            print(f"[{tag}] ⚠️ DB write failed ({str(e)[:60]}) - batch of "
+                  f"{len(buffer)} goes back on the queue")
+            for r in buffer:
+                q.put((r[0], r[1]))
+            return False
+
+
+def _rest_between_batches(batches, stop, tag):
     secs = random.uniform(*BATCH_PAUSE)
-    print(f"  ⏸️ batch pause {secs:.0f}s")
-    time.sleep(secs)
-    if batches % LONG_PAUSE_EVERY == 0:
-        print(f"  😴 {batches} batches done - resting {LONG_PAUSE // 60} min")
-        time.sleep(LONG_PAUSE)
+    print(f"[{tag}]   ⏸️ batch pause {secs:.0f}s")
+    stop.wait(secs)
+    if batches % LONG_PAUSE_EVERY == 0 and not stop.is_set():
+        print(f"[{tag}]   😴 {batches} batches done - resting {LONG_PAUSE // 60} min")
+        stop.wait(LONG_PAUSE)
 
 
-def run(limit=None, once=False):
+def _worker(profile, q, stats, stats_lock, stop):
+    """One AdsPower profile = one Chrome = one Facebook account. Pulls
+    chunks of authors from the shared queue until it is empty. Has its own
+    pacing/rest schedule so every account looks like a separate person."""
+    tag = str(profile)[-6:]
+    driver = None
+    buffer = []
+    try:
+        print(f"[{tag}] 🌐 starting AdsPower profile {profile}...")
+        driver = connect_selenium(start_browser(profile))
+        handles = open_tabs(driver, TABS)
+        stop.wait(2)
+        batches = fails = 0
+        last_rest = time.time()
+        while not stop.is_set():
+            chunk = []
+            while len(chunk) < TABS:
+                try:
+                    chunk.append(q.get_nowait())
+                except queue.Empty:
+                    break
+            if not chunk:
+                break
+            try:
+                for res in lookup_batch(driver, handles, chunk):
+                    if res is None:
+                        continue  # timed out - left for the next run
+                    buffer.append(res)  # kept in memory until the batch is full
+                fails = 0
+            except Exception as e:
+                fails += 1
+                run_log.log(f"⚠️ [{tag}] chunk of {len(chunk)} failed: {str(e)[:60]}")
+                if fails >= 3:  # browser dead / account blocked: give the work back
+                    for item in chunk:
+                        q.put(item)
+                    print(f"[{tag}] ❌ 3 failures in a row - stopping this profile")
+                    break
+                for item in chunk:
+                    q.put(item)
+            with stats_lock:
+                stats["done"] += len(chunk) if fails == 0 else 0
+                done_now = stats["done"]
+            if len(buffer) >= BATCH_SIZE:
+                batches += 1
+                if _push(buffer, q, tag):  # this profile's 50 -> DB, then pause
+                    print(f"[{tag}]   📦 batch {batches} pushed ({done_now} processed in total)")
+                buffer = []
+                _rest_between_batches(batches, stop, tag)
+                if time.time() - last_rest >= HOURLY_REST_AFTER and not stop.is_set():
+                    secs = random.uniform(*HOURLY_REST)
+                    print(f"[{tag}]   😴 running {HOURLY_REST_AFTER // 3600}h - closing Chrome, "
+                          f"resting {secs / 60:.1f} min")
+                    try:
+                        driver.quit()
+                    except Exception:
+                        pass
+                    driver = None
+                    stop_browser(profile)
+                    stop.wait(secs)
+                    if stop.is_set():
+                        break
+                    print(f"[{tag}] 🌐 relaunching AdsPower profile {profile}...")
+                    driver = connect_selenium(start_browser(profile))
+                    handles = open_tabs(driver, TABS)
+                    stop.wait(2)
+                    last_rest = time.time()
+            stop.wait(WAIT + random.uniform(0, 1))  # pace per chunk
+    except Exception as e:
+        print(f"[{tag}] ❌ profile stopped: {str(e)[:100]}")
+    finally:
+        _push(buffer, q, tag)  # whatever is left (also on Ctrl+C / early stop)
+        if driver:
+            try:
+                driver.quit()
+            except Exception:
+                pass
+        stop_browser(profile)
+        print(f"[{tag}] 🏁 closed")
+
+
+def run(limit=None, once=False, max_profiles=None):
     profiles = [p.strip() for p in PROFILES_ENV.split(",") if p.strip()]
     if not profiles:
         profiles = list_profiles()
+    if max_profiles:
+        profiles = profiles[:max_profiles]
     if not profiles:
         print("No AdsPower profiles found - is AdsPower running with the local API on?")
         return
@@ -313,84 +427,34 @@ def run(limit=None, once=False):
     work = build_work_list()
     if limit:
         work = work[:limit]
-    print(f"AdsPower filler: {len(work)} authors to process, "
-          f"{len(profiles)} browser profile(s) rotating")
+    q = queue.Queue()
+    for item in work:
+        q.put(item)
+    total = len(work)
+    print(f"AdsPower filler: {total} authors to process, "
+          f"{len(profiles)} browser profile(s) running in parallel")
 
-    driver = None
-    handles = []
-    current_profile = None
-    done = 0
-    batch_count = 0
-    chunk_no = 0
-    batches = 0
-    last_rest = time.time()
-
+    stats, stats_lock, stop = {"done": 0}, threading.Lock(), threading.Event()
+    threads = []
     try:
-        for start in range(0, len(work), TABS):
-            chunk = work[start:start + TABS]
-            # rotate profiles per chunk
-            profile = profiles[chunk_no % len(profiles)]
-            chunk_no += 1
-            if profile != current_profile:
-                if current_profile:
-                    stop_browser(current_profile)
-                print(f"🌐 Starting AdsPower profile {profile}...")
-                start_data = start_browser(profile)
-                if driver:
-                    try:
-                        driver.quit()
-                    except Exception:
-                        pass
-                driver = connect_selenium(start_data)
-                current_profile = profile
-                handles = open_tabs(driver, TABS)
-                time.sleep(2)
-
-            # lookups run in parallel tabs; DB writes deferred + batched
-            try:
-                results = lookup_batch(driver, handles, chunk)
-                author_db.set_defer_commits(True)
-                for res in results:
-                    if res is None:
-                        continue  # timed out - retried on the next run
-                    kind, key, numeric, fields, purl = res
-                    save_result(kind, key, numeric, fields, purl)
-                    batch_count += 1
-                author_db.set_defer_commits(False)
-            except KeyboardInterrupt:
-                raise
-            except Exception as e:
-                author_db.set_defer_commits(False)
-                author_db.commit_now()  # flush what we have so far
-                run_log.log(f"⚠️ chunk of {len(chunk)} failed, skipped: {str(e)[:60]}")
-
-            done += len(chunk)
-            if batch_count >= BATCH_SIZE:
-                author_db.commit_now()  # ONE commit for the whole batch
-                batch_count = 0
-                batches += 1
-                print(f"  💾 flushed batch {batches} to DB ({done} processed)")
-                _rest_between_batches(batches)
-                if time.time() - last_rest >= HOURLY_REST_AFTER:
-                    secs = random.uniform(*HOURLY_REST)
-                    print(f"  😴 running for {HOURLY_REST_AFTER // 3600}h - resting {secs / 60:.1f} min")
-                    time.sleep(secs)
-                    last_rest = time.time()
-            time.sleep(WAIT + random.uniform(0, 1))  # pace per chunk
+        for i, profile in enumerate(profiles):
+            if i:  # stagger browser starts (AdsPower's local API is rate limited)
+                stop.wait(PROFILE_START_GAP)
+            t = threading.Thread(target=_worker, name=f"adspower-{profile}",
+                                 args=(profile, q, stats, stats_lock, stop), daemon=True)
+            t.start()
+            threads.append(t)
+        while any(t.is_alive() for t in threads):
+            for t in threads:
+                t.join(timeout=1)
     except KeyboardInterrupt:
-        print("\n⏹️ interrupted - flushing partial results...")
-    finally:
-        author_db.set_defer_commits(False)
-        author_db.commit_now()  # flush whatever remains ("send what we have")
-        if driver:
-            try:
-                driver.quit()
-            except Exception:
-                pass
-        if current_profile:
-            stop_browser(current_profile)
+        print("\n⏹️ interrupted - closing browsers...")
+        stop.set()
+        for t in threads:
+            t.join(timeout=60)
 
-    print(f"\nDone: {done} authors processed this run.")
+    print(f"\nDone: {stats['done']} of {total} authors processed this run "
+          f"({q.qsize()} left for the next run).")
     if not once:
         print("(continuous mode would restart the pass - use --once or Ctrl+C)")
 
@@ -441,7 +505,12 @@ def main():
         idx = sys.argv.index("--limit")
         if idx + 1 < len(sys.argv):
             limit = int(sys.argv[idx + 1])
-    run(limit=limit, once=once)
+    max_profiles = None
+    if "--profiles" in sys.argv:
+        idx = sys.argv.index("--profiles")
+        if idx + 1 < len(sys.argv):
+            max_profiles = int(sys.argv[idx + 1])
+    run(limit=limit, once=once, max_profiles=max_profiles)
     if not once:
         print("Pass complete. Run again for newly added authors, or schedule this script.")
 
