@@ -181,9 +181,10 @@ def set_location(user_id, location):
     found -> done | nothing on a pfbid row -> pfbid_failed | nothing on a
     numeric row -> no_location (final).
 
-    A pfbid that FAILS resolution keeps no source-tracking rows - they
-    would stay pfbid-keyed forever and are useless (the CSV only exports
-    numeric IDs). Resolved pfbids keep theirs (migrated to numeric)."""
+    A pfbid that FAILS resolution KEEPS its source-tracking rows, so a later
+    retry (AdsPower) that resolves it still carries the brand link over
+    (re-keyed to the numeric id). The CSV only exports numeric IDs, so the
+    kept rows never reach an export until it is resolved."""
     if location:
         status = "done"
     elif str(user_id).startswith("pfbid"):
@@ -197,8 +198,6 @@ def set_location(user_id, location):
             "UPDATE authors SET location = %s, status = %s, updated_at = %s WHERE user_id = %s",
             (location, status, datetime.now().isoformat(timespec="seconds"), user_id),
         )
-        if status == "pfbid_failed":
-            cur.execute("DELETE FROM author_sources WHERE user_id = %s", (user_id,))
         cur.close()
         if not _defer:
             conn.commit()

@@ -89,7 +89,7 @@ Indexes: PKs everywhere + partial `idx_authors_pending_location (WHERE location 
 ### Two count columns (both needed)
 - `authors.comment_count` = TOTAL lifetime activity (CSV sort key, client-facing)
 - `author_sources.sightings` = per-source breakdown
-- They diverge by design: failed pfbids keep the count but lose junction rows
+- Failed pfbids keep BOTH the count and their junction rows (so a later AdsPower retry keeps the brand link). Authors whose rows were deleted before this change (~28.6k) stay unlinked
 
 ## KEY FLOWS
 
@@ -120,7 +120,7 @@ pfbid row → resolved (mobile redirect gives numeric id; location if present)
   → authors row re-keyed to numeric (pfbid row deleted)
   → author_sources junction rows re-keyed (sightings merged)
   → pfbid_map saves mapping (repeat sightings = 0 requests)
-Failed → status pfbid_failed, junction rows DELETED (waste removal)
+Failed → status pfbid_failed, junction rows KEPT (a retry that resolves it re-keys them)
 ```
 
 ## .ENV VARIABLES (gitignored — never commit)
@@ -157,7 +157,7 @@ python migrate_to_supabase.py fb_authors.db   one-time SQLite migration
 3. Comment text NEVER saved — only counts + author identity
 4. Counts accumulate across runs; scraped_posts dedup prevents inflation
 5. last_comment_date = FB's created_time, GREATEST() so it never regresses
-6. Failed pfbids: authors row STAYS (prevents re-lookup), junction rows DELETED
+6. Failed pfbids: authors row STAYS (prevents re-lookup) and junction rows STAY too (changed Dec 2026 - they used to be deleted, which left resolved authors with no brand link)
 7. Cursors: LOCAL per-VM — each VM tracks its own rotation (user decision)
 8. Empty feed page = NO cursor exists (FB protocol: cursor lives in the response)
    → stop; resume retries from the last good cursor
