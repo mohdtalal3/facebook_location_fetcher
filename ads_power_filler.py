@@ -368,7 +368,7 @@ def _worker(profile, q, stats, stats_lock, stop):
         driver = connect_selenium(start_browser(profile))
         handles = open_tabs(driver, TABS)
         stop.wait(2)
-        batches = fails = strikes = 0
+        batches = fails = strikes = mine = 0
         next_rest = time.time() + random.uniform(*RUN_BEFORE_REST)
         while not stop.is_set():
             chunk = []
@@ -406,12 +406,14 @@ def _worker(profile, q, stats, stats_lock, stop):
                 for item in chunk:
                     q.put(item)
             with stats_lock:
+                if fails == 0:
+                    mine += len(chunk)
                 stats["done"] += len(chunk) if fails == 0 else 0
                 done_now = stats["done"]
             if len(buffer) >= BATCH_SIZE:
                 batches += 1
                 if _push(buffer, q, tag):  # this profile's 50 -> DB, then pause
-                    _say(tag, f"  📦 batch {batches} pushed ({done_now} processed in total)")
+                    _say(tag, f"  📦 batch {batches} pushed ({mine} from this profile, {done_now} across all profiles)")
                 buffer = []
                 _rest_between_batches(stop, tag)
                 if time.time() >= next_rest and not stop.is_set() and not q.empty():
