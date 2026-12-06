@@ -3,7 +3,7 @@
 Processes authors the logged-out filler couldn't resolve - using AdsPower
 anti-detect browser profiles with Facebook accounts logged in:
 
-    - pfbid-keyed authors  -> m.facebook.com/<pfbid> (logged in redirects to
+    - pfbid-keyed authors  -> www.facebook.com/<pfbid> (logged in redirects to
                               the real profile) -> numeric id + location
     - numeric authors      -> www /about page -> location
     - updates Supabase: merge_author + save_mapping / set_location
@@ -202,7 +202,7 @@ def _norm_profile_url(u):
 
 
 def _parse_pfbid(html, url):
-    """Logged-in m.facebook.com/<pfbid>: redirect gives the numeric id,
+    """Logged-in www.facebook.com/<pfbid>: redirect gives the numeric id,
     the page gives the location."""
     numeric = None
     m = PFBID_REDIRECT_RE.search(url or "")
@@ -240,7 +240,7 @@ def lookup_batch(driver, handles, items):
     urls = []
     for kind, key in items:
         if kind == "pfbid":
-            urls.append(f"view-source:https://m.facebook.com/{key}")
+            urls.append(f"view-source:https://www.facebook.com/{key}")
         else:
             urls.append(f"view-source:https://www.facebook.com/profile.php?id={key}&sk=about")
     pages = load_pages(driver, handles, urls)
