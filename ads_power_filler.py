@@ -53,11 +53,9 @@ BATCH_SIZE = 50     # authors a profile saves, then it pushes them to the DB and
 PROFILE_START_GAP = 5  # seconds between launching each profile's browser
 
 # Rest schedule (anti-ban pacing). A "batch" = BATCH_SIZE authors saved.
-BATCH_PAUSE = (10, 15)        # seconds, random, after every batch
-LONG_PAUSE_EVERY = 10         # batches ...
-LONG_PAUSE = 5 * 60           # ... then rest this many seconds
-HOURLY_REST_AFTER = 3600      # after this much running time ... (Chrome is closed for the rest)
-HOURLY_REST = (10 * 60, 15 * 60)  # ... rest a random 10-15 minutes
+BATCH_PAUSE = (10, 15)            # seconds, random, after every batch
+RUN_BEFORE_REST = (30 * 60, 40 * 60)  # run a random 30-40 min, then ...
+REST_TIME = (5 * 60, 10 * 60)         # ... close Chrome for a random 5-10 min, relaunch
 
 
 # ---------------- AdsPower local API ----------------
@@ -298,6 +296,13 @@ def build_work_list():
     return work
 
 
+def _say(tag, msg):
+    """Console line (tagged with the profile) AND the profile's own log file
+    (logs/adspower_<profile>.log - this thread was routed there in _worker)."""
+    print(f"[{tag}] {msg}")
+    run_log.log(msg)
+
+
 def _push(buffer, q, tag):
     """Write one profile's buffered results in ONE short transaction: take
     the DB lock, write them all, commit, release. Nothing is held open while
@@ -318,20 +323,17 @@ def _push(buffer, q, tag):
                 author_db._conn.rollback()
             except Exception:
                 pass
-            print(f"[{tag}] ⚠️ DB write failed ({str(e)[:60]}) - batch of "
+            _say(tag, f"⚠️ DB write failed ({str(e)[:60]}) - batch of "
                   f"{len(buffer)} goes back on the queue")
             for r in buffer:
                 q.put((r[0], r[1]))
             return False
 
 
-def _rest_between_batches(batches, stop, tag):
+def _rest_between_batches(stop, tag):
     secs = random.uniform(*BATCH_PAUSE)
-    print(f"[{tag}]   ⏸️ batch pause {secs:.0f}s")
+    _say(tag, f"  ⏸️ batch pause {secs:.0f}s")
     stop.wait(secs)
-    if batches % LONG_PAUSE_EVERY == 0 and not stop.is_set():
-        print(f"[{tag}]   😴 {batches} batches done - resting {LONG_PAUSE // 60} min")
-        stop.wait(LONG_PAUSE)
 
 
 def _worker(profile, q, stats, stats_lock, stop):
@@ -339,15 +341,16 @@ def _worker(profile, q, stats, stats_lock, stop):
     chunks of authors from the shared queue until it is empty. Has its own
     pacing/rest schedule so every account looks like a separate person."""
     tag = str(profile)[-6:]
+    run_log.set_source("adspower", profile)  # logs/adspower_<profile>.log
     driver = None
     buffer = []
     try:
-        print(f"[{tag}] 🌐 starting AdsPower profile {profile}...")
+        _say(tag, f"🌐 starting AdsPower profile {profile}...")
         driver = connect_selenium(start_browser(profile))
         handles = open_tabs(driver, TABS)
         stop.wait(2)
         batches = fails = 0
-        last_rest = time.time()
+        next_rest = time.time() + random.uniform(*RUN_BEFORE_REST)
         while not stop.is_set():
             chunk = []
             while len(chunk) < TABS:
@@ -360,6 +363,7 @@ def _worker(profile, q, stats, stats_lock, stop):
             try:
                 for res in lookup_batch(driver, handles, chunk):
                     if res is None:
+                        run_log.log(f"⏱️ page load timed out ({LOAD_TIMEOUT}s) - left for the next run")
                         continue  # timed out - left for the next run
                     buffer.append(res)  # kept in memory until the batch is full
                 fails = 0
@@ -369,7 +373,7 @@ def _worker(profile, q, stats, stats_lock, stop):
                 if fails >= 3:  # browser dead / account blocked: give the work back
                     for item in chunk:
                         q.put(item)
-                    print(f"[{tag}] ❌ 3 failures in a row - stopping this profile")
+                    _say(tag, f"❌ 3 failures in a row - stopping this profile")
                     break
                 for item in chunk:
                     q.put(item)
@@ -379,13 +383,12 @@ def _worker(profile, q, stats, stats_lock, stop):
             if len(buffer) >= BATCH_SIZE:
                 batches += 1
                 if _push(buffer, q, tag):  # this profile's 50 -> DB, then pause
-                    print(f"[{tag}]   📦 batch {batches} pushed ({done_now} processed in total)")
+                    _say(tag, f"  📦 batch {batches} pushed ({done_now} processed in total)")
                 buffer = []
-                _rest_between_batches(batches, stop, tag)
-                if time.time() - last_rest >= HOURLY_REST_AFTER and not stop.is_set():
-                    secs = random.uniform(*HOURLY_REST)
-                    print(f"[{tag}]   😴 running {HOURLY_REST_AFTER // 3600}h - closing Chrome, "
-                          f"resting {secs / 60:.1f} min")
+                _rest_between_batches(stop, tag)
+                if time.time() >= next_rest and not stop.is_set() and not q.empty():
+                    secs = random.uniform(*REST_TIME)
+                    _say(tag, f"  😴 time to rest - closing Chrome for {secs / 60:.1f} min")
                     try:
                         driver.quit()
                     except Exception:
@@ -395,14 +398,14 @@ def _worker(profile, q, stats, stats_lock, stop):
                     stop.wait(secs)
                     if stop.is_set():
                         break
-                    print(f"[{tag}] 🌐 relaunching AdsPower profile {profile}...")
+                    _say(tag, f"🌐 relaunching AdsPower profile {profile}...")
                     driver = connect_selenium(start_browser(profile))
                     handles = open_tabs(driver, TABS)
                     stop.wait(2)
-                    last_rest = time.time()
+                    next_rest = time.time() + random.uniform(*RUN_BEFORE_REST)
             stop.wait(WAIT + random.uniform(0, 1))  # pace per chunk
     except Exception as e:
-        print(f"[{tag}] ❌ profile stopped: {str(e)[:100]}")
+        _say(tag, f"❌ profile stopped: {str(e)[:100]}")
     finally:
         _push(buffer, q, tag)  # whatever is left (also on Ctrl+C / early stop)
         if driver:
@@ -411,7 +414,7 @@ def _worker(profile, q, stats, stats_lock, stop):
             except Exception:
                 pass
         stop_browser(profile)
-        print(f"[{tag}] 🏁 closed")
+        _say(tag, f"🏁 closed")
 
 
 def run(limit=None, once=False, max_profiles=None):
