@@ -216,10 +216,27 @@ def _parse_pfbid(html, url):
     return numeric, _extract_mobile_fields(html)
 
 
+WALL_STRIKES = 5  # consecutive login/pfbid-looking final URLs => browser is logged out
+
+
+def _wall_flags(kind, url):
+    """(skip, wall) from the FINAL browser URL (the redirect has already
+    happened). Logged in, a pfbid redirects to the real profile; logged out
+    it stays on the pfbid URL or lands on login/checkpoint.
+    wall = url has 'pfbid' or 'login'/'checkpoint' -> one strike.
+    skip = do not save: a login page, or a numeric author that fell back
+    to a pfbid URL (saving would wrongly mark it no_location)."""
+    u = (url or "").lower()
+    login = "login" in u or "checkpoint" in u
+    pfbid = "pfbid" in u
+    return login or (pfbid and kind == "numeric"), login or pfbid
+
+
 def lookup_batch(driver, handles, items):
     """items = [(kind, key)] (len <= len(handles)). Loads them all at once.
-    Returns [(kind, key, numeric, fields, profile_url)] aligned with items; a None
-    entry is None for a tab that timed out (retried on the next run)."""
+    Returns [(kind, key, numeric, fields, profile_url, wall, skip)] aligned with
+    items. wall = looks logged out (counts a strike); skip = login page, do
+    not save. An entry is None for a tab that timed out (retried next run)."""
     urls = []
     for kind, key in items:
         if kind == "pfbid":
@@ -234,11 +251,13 @@ def lookup_batch(driver, handles, items):
             continue  # timed out - left for the next pass
         if kind == "pfbid":
             numeric, fields = _parse_pfbid(html, url)
-            results[i] = (kind, key, numeric, fields, _norm_profile_url(url))
+            skip, wall = _wall_flags(kind, url)
+            results[i] = (kind, key, numeric, fields, _norm_profile_url(url), wall, skip)
         else:
             # logged-in desktop /about shows the full profile - no mobile
             # fallback (empty fields -> final no_location)
-            results[i] = (kind, key, None, _extract_fields(html), _norm_profile_url(url))
+            skip, wall = _wall_flags(kind, url)
+            results[i] = (kind, key, None, _extract_fields(html), _norm_profile_url(url), wall, skip)
     return results
 
 
@@ -349,7 +368,7 @@ def _worker(profile, q, stats, stats_lock, stop):
         driver = connect_selenium(start_browser(profile))
         handles = open_tabs(driver, TABS)
         stop.wait(2)
-        batches = fails = 0
+        batches = fails = strikes = 0
         next_rest = time.time() + random.uniform(*RUN_BEFORE_REST)
         while not stop.is_set():
             chunk = []
@@ -365,8 +384,17 @@ def _worker(profile, q, stats, stats_lock, stop):
                     if res is None:
                         run_log.log(f"⏱️ page load timed out ({LOAD_TIMEOUT}s) - left for the next run")
                         continue  # timed out - left for the next run
-                    buffer.append(res)  # kept in memory until the batch is full
+                    kind, key, numeric, fields, purl, wall, skip = res
+                    strikes = strikes + 1 if wall else 0
+                    if skip:
+                        _say(tag, f"🔒 login page for {key[:25]} - not saved")
+                    else:
+                        buffer.append((kind, key, numeric, fields, purl))  # kept until the batch is full
                 fails = 0
+                if strikes >= WALL_STRIKES:
+                    _say(tag, f"🚫 {strikes} login/pfbid pages in a row - browser looks "
+                              f"logged out, stopping this profile")
+                    break
             except Exception as e:
                 fails += 1
                 run_log.log(f"⚠️ [{tag}] chunk of {len(chunk)} failed: {str(e)[:60]}")
