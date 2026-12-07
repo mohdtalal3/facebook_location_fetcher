@@ -1,5 +1,4 @@
 import sys
-import traceback
 import os
 import json
 import time
@@ -16,14 +15,14 @@ from PyQt6.QtCore import QThread, pyqtSignal, Qt
 from PyQt6.QtGui import QFont, QTextCursor
 
 # Import scraper modules
-from main import extract_user_id_from_url, extract_group_id_from_url, extract_post_id_from_url
-from author_pipeline import fetch_comments_for_post, process_post_batch, record_authors
-from post_scraper import fetch_posts as fetch_page_posts
-from group_post_scraper_v2 import fetch_posts as fetch_group_posts
+from main import extract_post_id_from_url
+from author_pipeline import fetch_comments_for_post, record_authors
 import post_scraper
 import group_post_scraper_v2
 import single_post_image
 import comment_scraper
+import author_db
+import post_fetcher
 from proxy_utils import select_proxy
 import run_log
 
@@ -523,204 +522,18 @@ class ScraperThread(QThread):
         self.finished_signal.emit(True, f"Successfully scraped {total} post(s)")
 
     def scrape_group_posts(self):
-        """Scrape posts from one or more groups in parallel.
-
-        Groups run in parallel with each other, but WITHIN each group the
-        flow alternates: fetch a batch of 10 posts -> scrape those comments
-        (blocking) -> back to fetching. This paces the feed endpoint and
-        avoids the rate limit hit by continuous parallel pagination.
-        A global semaphore caps total concurrent comment requests.
-        """
-        import time as _time
-        import threading as _threading
-        import queue as _queue
-        from concurrent.futures import ThreadPoolExecutor
-        from author_pipeline import process_single_post_saved, COMMENT_WORKERS
-
-        urls = self.params['urls']  # List of URLs
-        count = self.params['count']
-        min_comments = self.params.get('min_comments', 0)
-
-        # ONE shared deadline for the whole run (all groups together)
-        max_hours = self.params.get('max_hours', 0)
-        deadline = _time.time() + max_hours * 3600 if max_hours > 0 else None
-        if deadline:
-            self.log(f"⏱️ Global time limit: {max_hours} h for ALL groups in this run")
-
-        # Shared cookie/dtsg config (same for every group)
+        """Queue posts from the groups/pages (comments are fetched separately
+        by comment_fetcher.py)."""
         group_post_scraper_v2.COOKIES = self.cookies or {}
-        comment_scraper.FB_DTSG = self.fb_dtsg or ""
         group_post_scraper_v2.FB_DTSG = self.fb_dtsg or ""
 
-        # Global cap on concurrent comment requests across ALL sources
-        comment_slots = _threading.BoundedSemaphore(COMMENT_WORKERS)
-        WAVE_SIZE = 3  # sources fetching feeds in parallel per wave
-        total_sources = len(urls)
-        processed = {"n": 0}
-        lock = _threading.Lock()
-
-        def process_post(source_id, post, post_type, source_name=None, source_url=None):
-            run_log.set_source(post_type, source_id)
-            with comment_slots:
-                process_single_post_saved(post, post_type, cookies=self.cookies,
-                                          source_id=source_id, source_name=source_name,
-                                          brand=self.params.get('brand'),
-                                          source_url=source_url)
-            with lock:
-                processed["n"] += 1
-
-        # Build the source list upfront (detect group vs page per URL)
-        sources = []
-        for idx, url in enumerate(urls, 1):
-            if "/groups/" in url or "group" in url.lower():
-                sid = extract_group_id_from_url(url, cookies=self.cookies)
-                if not sid:
-                    self.log(f"[Source {idx}] ❌ Could not extract group ID from URL")
-                    continue
-                sources.append({"idx": idx, "type": "group_post", "id": sid,
-                                "fetched": 0,
-                                "resume_next": self.params.get('resume', False),
-                                "doc_id": self.params.get('group_doc_id'), "url": url})
-                self.log(f"[Source {idx}] ✅ Group ID: {sid}")
-                group_post_scraper_v2.HEADERS["referer"] = f"https://www.facebook.com/groups/{sid}/"
-            else:
-                sid = extract_user_id_from_url(url, cookies=self.cookies)
-                if not sid:
-                    self.log(f"[Source {idx}] ❌ Could not extract page ID from URL")
-                    continue
-                sources.append({"idx": idx, "type": "page_post", "id": sid,
-                                "fetched": 0,
-                                "resume_next": self.params.get('resume', False),
-                                "doc_id": self.params.get('page_doc_id'), "url": url})
-                self.log(f"[Source {idx}] ✅ Page ID: {sid}")
-
-        def fetch_turn(src):
-            """One turn: fetch the next batch of 5 posts for this source
-            (comment processing happens later, for the whole wave).
-            Returns posts fetched."""
-            src_id, src_type = src["id"], src["type"]
-            run_log.set_source(src_type, src_id)
-            try:
-                if src_type == "group_post":
-                    posts = fetch_group_posts(5, min_comments, batch_size=5,
-                                              on_batch_complete=None,
-                                              resume=src.get("resume_next", True),
-                                              deadline=deadline,
-                                              group_id=src_id,
-                                              doc_id=src.get("doc_id"))
-                else:
-                    posts = fetch_page_posts(5, min_comments, batch_size=5,
-                                             on_batch_complete=None,
-                                             resume=src.get("resume_next", True),
-                                             deadline=deadline,
-                                             user_id=src_id,
-                                             doc_id=src.get("doc_id"))
-                src["resume_next"] = True  # cursor saved - later turns always resume
-                src["fetched"] += len(posts)
-                src["errors"] = 0
-            except Exception as e:
-                self.log(f"[Source {src['idx']}] ❌ Fetch error: {e}")
-                run_log.log(f"❌ Fetch error: {e}\n{traceback.format_exc()}")
-                src["errors"] = src.get("errors", 0) + 1
-                posts = []
-            return posts
-
-        # QUEUE DESIGN: bounded queue (15) + COMMENT_WORKERS persistent
-        # consumers. Feed fetcher: waves of WAVE_SIZE sources in parallel
-        # (5 posts each = 15 posts) -> enqueue. After each wave, waits until
-        # >=2 of its posts FINISH before fetching the next wave (the
-        # "2 finished" trigger) - so a 1000-comment post can never stall
-        # the rotation, and the feed pace self-matches comment speed.
-        post_queue = _queue.Queue(maxsize=15)
-        done_count = {"n": 0}
-        done_cond = _threading.Condition()
-
-        def consumer():
-            """Persistent comment worker: one post at a time, saved to the
-            DB immediately when its comments finish."""
-            while True:
-                item = post_queue.get()
-                try:
-                    if item is None:
-                        return
-                    src, post = item
-                    process_post(src["id"], post, src["type"],
-                                 None, src.get("url"))
-                except Exception as e:
-                    run_log.log(f"❌ Consumer error: {e}\n{traceback.format_exc()}")
-                finally:
-                    with done_cond:
-                        done_count["n"] += 1
-                        done_cond.notify_all()
-                    post_queue.task_done()
-
-        consumers = [_threading.Thread(target=consumer, daemon=True)
-                     for _ in range(COMMENT_WORKERS)]
-        for t in consumers:
-            t.start()
-
-        pending = list(sources)
-        target = 0  # done_count threshold for the "2 finished" trigger
-        while pending:
-            if deadline and _time.time() > deadline:
-                self.log(f"\n⏱️ TIME LIMIT REACHED - scraping stopped. The location "
-                         f"filler keeps running; resume later picks up from the saved cursors.")
-                break
-
-            # take the next wave from the rotation
-            wave = []
-            while len(wave) < WAVE_SIZE and pending:
-                src = pending.pop(0)
-                if count > 0 and src["fetched"] >= count:
-                    self.log(f"[Source {src['idx']}] ✓ Reached {count} posts - source complete")
-                    continue
-                if src.get("errors", 0) >= 3:
-                    self.log(f"[Source {src['idx']}] ❌ Dropped after 3 consecutive fetch errors")
-                    continue
-                wave.append(src)
-            if not wave:
-                break
-
-            self.log(f"🌊 Wave: sources {[s['idx'] for s in wave]} fetching 5 posts each...")
-            with ThreadPoolExecutor(max_workers=len(wave)) as pool:
-                fetched = list(pool.map(fetch_turn, wave))
-
-            # enqueue (blocks if queue full - backpressure)
-            n_enqueued = 0
-            for src, posts in zip(wave, fetched):
-                for p in posts:
-                    post_queue.put((src, p))
-                    n_enqueued += 1
-
-            # drop completed/exhausted sources, re-append alive ones
-            for src, posts in zip(wave, fetched):
-                if count > 0 and src["fetched"] >= count:
-                    self.log(f"[Source {src['idx']}] ✓ Reached {count} posts - source complete")
-                elif not posts:
-                    self.log(f"[Source {src['idx']}] ✅ Feed exhausted - source complete")
-                else:
-                    pending.append(src)
-
-            # "2 finished" trigger: wait until 2 of the enqueued posts complete
-            if n_enqueued:
-                with done_cond:
-                    target += 2
-                    while done_count["n"] < target and post_queue.unfinished_tasks > 0:
-                        done_cond.wait(timeout=5)
-
-        # all sources done - drain the queue, then stop consumers
-        post_queue.join()
-        for _ in consumers:
-            post_queue.put(None)
-        for t in consumers:
-            t.join()
-
-        time_up = deadline is not None and _time.time() > deadline
-        self.finished_signal.emit(
-            True,
-            f"Finished: {processed['n']} posts processed across {total_sources} source(s)"
-            + (" - TIME LIMIT REACHED (location filler still running)" if time_up else "")
-        )
+        p = self.params
+        summary = post_fetcher.run(
+            p['links'], count=p['count'], min_comments=p.get('min_comments', 0),
+            resume=p.get('resume', False), max_hours=p.get('max_hours', 0),
+            cookies=self.cookies, group_doc_id=p.get('group_doc_id'),
+            page_doc_id=p.get('page_doc_id'), log=self.log)
+        self.finished_signal.emit(True, summary)
 
 
 class FacebookScraperUI(QMainWindow):
@@ -763,6 +576,7 @@ class FacebookScraperUI(QMainWindow):
 
         self.tabs.addTab(self.simple_post_tab, "Simple Post")
         self.tabs.addTab(self.posts_tab, "Posts (Groups + Pages)")
+        self.load_brands()
         
         # Progress bar
         self.progress_bar = QProgressBar()
@@ -837,6 +651,25 @@ class FacebookScraperUI(QMainWindow):
         input_layout = QVBoxLayout()
         input_group.setLayout(input_layout)
         
+        # Saved brands: pick one to load its links, edit, Save
+        brand_layout = QHBoxLayout()
+        brand_layout.addWidget(QLabel("Brand:"))
+        self.brand_input = QComboBox()
+        self.brand_input.setEditable(True)
+        self.brand_input.setInsertPolicy(QComboBox.InsertPolicy.NoInsert)
+        self.brand_input.setMinimumWidth(220)
+        self.brand_input.lineEdit().setPlaceholderText("pick one, or type a new name")
+        self.brand_input.activated.connect(self.load_brand_links)
+        brand_layout.addWidget(self.brand_input)
+        save_btn = QPushButton("💾 Save links")
+        save_btn.setToolTip("Save the links below under this brand. Saving an empty box removes the brand.")
+        save_btn.clicked.connect(self.save_links)
+        brand_layout.addWidget(save_btn)
+        self.all_brands = QCheckBox("Scrape ALL saved brands")
+        brand_layout.addWidget(self.all_brands)
+        brand_layout.addStretch()
+        input_layout.addLayout(brand_layout)
+
         # URL input (textarea for multiple URLs)
         input_layout.addWidget(QLabel("Group & Page URLs (one per line, both work):"))
         self.group_urls = QTextEdit()
@@ -879,20 +712,15 @@ class FacebookScraperUI(QMainWindow):
         comment_layout.addStretch()
         input_layout.addLayout(comment_layout)
 
-        # Brand tag (for per-brand exports)
-        brand_layout = QHBoxLayout()
-        brand_layout.addWidget(QLabel("Brand name (for exports):"))
-        self.brand_input = QLineEdit()
-        self.brand_input.setPlaceholderText("one brand, e.g. aldi")
-        self.brand_input.setToolTip("Tags all sources in this run with the brand - used to export per-brand CSVs.")
-        brand_layout.addWidget(self.brand_input)
-        brand_layout.addStretch()
-        input_layout.addLayout(brand_layout)
-
         layout.addWidget(input_group)
         
+        note = QLabel("This only collects posts. To fetch their comments, run "
+                      "<b>python comment_fetcher.py</b> in a terminal.")
+        note.setWordWrap(True)
+        layout.addWidget(note)
+
         # Scrape button
-        scrape_btn = QPushButton("🚀 Scrape Group Posts")
+        scrape_btn = QPushButton("🚀 Fetch Posts")
         scrape_btn.setStyleSheet("QPushButton { background-color: #FF9800; color: white; font-size: 14px; padding: 10px; }")
         scrape_btn.clicked.connect(self.scrape_group_posts)
         layout.addWidget(scrape_btn)
@@ -920,38 +748,103 @@ class FacebookScraperUI(QMainWindow):
         params = {'urls': urls}
         self.start_scraping("simple_post", params)
     
+    def load_brands(self):
+        """Fill the brand dropdown from the database."""
+        try:
+            brands = list(dict.fromkeys(row[0] for row in author_db.saved_links()))
+        except Exception as e:
+            self.log(f"⚠️ Could not load saved brands: {e}")
+            return
+        current = self.brand_input.currentText()
+        self.brand_input.clear()
+        self.brand_input.addItems(brands)
+        self.brand_input.setCurrentIndex(-1)
+        self.brand_input.setEditText(current)
+
+    def brand_name(self):
+        """The typed brand, using the saved spelling if only capitals differ."""
+        typed = self.brand_input.currentText().strip()
+        for i in range(self.brand_input.count()):
+            if self.brand_input.itemText(i).lower() == typed.lower():
+                return self.brand_input.itemText(i)
+        return typed
+
+    def load_brand_links(self):
+        """Show the saved links of the picked brand."""
+        brand = self.brand_name()
+        try:
+            urls = [row[1] for row in author_db.saved_links(brand)]
+        except Exception as e:
+            self.show_error(f"Could not load links: {e}")
+            return
+        self.group_urls.setPlainText("\n".join(urls))
+
+    def save_links(self):
+        """Store the links box under the chosen brand."""
+        brand = self.brand_name()
+        if not brand:
+            self.show_error("Type a brand name first")
+            return
+        urls = [u.strip() for u in self.group_urls.toPlainText().split('\n') if u.strip()]
+        try:
+            if not urls:
+                if not author_db.saved_links(brand):
+                    self.show_error("Add at least one link")
+                    return
+                answer = QMessageBox.question(self, "Remove brand",
+                                              f"The box is empty. Remove '{brand}' and its saved links?")
+                if answer != QMessageBox.StandardButton.Yes:
+                    return
+            saved = author_db.save_brand_links(brand, urls)
+        except Exception as e:
+            self.show_error(f"Could not save: {e}")
+            return
+        self.log(f"💾 Saved {saved} link(s) for {brand}" if saved else f"🗑️ Removed {brand}")
+        self.brand_input.setEditText(brand if saved else "")
+        self.load_brands()
+
     def scrape_group_posts(self):
-        """Start scraping posts from group URLs"""
-        urls_text = self.group_urls.toPlainText().strip()
+        """Start fetching posts from the links box or all saved brands"""
         count = self.group_post_count.value()
         min_comments = self.group_min_comments.value()
-        
-        if not urls_text:
-            self.show_error("Please enter group URLs")
-            return
-        
-        # Parse URLs
-        urls = [url.strip() for url in urls_text.split('\n') if url.strip()]
-        
-        if not urls:
-            self.show_error("No valid URLs found")
-            return
-        
-        # Start scraping in background thread
-        comment_filter_msg = f" with min {min_comments} comments" if min_comments > 0 else ""
-        self.log(f"Starting group posts scraper for {len(urls)} group(s) (fetching {count} posts each{comment_filter_msg})...")
-        brand = self.brand_input.text().strip()
+        brand = self.brand_name()
+
+        if self.all_brands.isChecked():
+            try:
+                links = author_db.saved_links()
+            except Exception as e:
+                self.show_error(f"Could not load saved brands: {e}")
+                return
+            if not links:
+                self.show_error("No saved brands yet - add links and click Save")
+                return
+        else:
+            urls = [u.strip() for u in self.group_urls.toPlainText().split('\n') if u.strip()]
+            if not urls:
+                self.show_error("Please enter group or page URLs")
+                return
+            try:
+                known = {url: sid for _, url, sid in author_db.saved_links(brand)} if brand else {}
+            except Exception as e:
+                self.show_error(f"Could not reach the database: {e}")
+                return
+            links = [(brand, url, known.get(url)) for url in urls]
+
         group_doc = os.getenv("DOC_GROUP", "").strip()
         page_doc = os.getenv("DOC_PAGE", "").strip()
         if not group_doc or not page_doc:
             self.show_error("Add DOC_GROUP and DOC_PAGE to .env (no fallback)")
             return
-        params = {'urls': urls, 'count': count, 'min_comments': min_comments,
+
+        comment_filter_msg = f" with min {min_comments} comments" if min_comments > 0 else ""
+        self.log(f"Fetching posts from {len(links)} source(s), "
+                 f"{count or 'unlimited'} each{comment_filter_msg}...")
+        params = {'links': links, 'count': count, 'min_comments': min_comments,
                   'resume': self.group_resume.isChecked(),
                   'max_hours': self.group_max_hours.value(),
-                  'brand': brand, 'group_doc_id': group_doc, 'page_doc_id': page_doc}
+                  'group_doc_id': group_doc, 'page_doc_id': page_doc}
         self.start_scraping("group_posts", params)
-    
+
     def start_scraping(self, scraper_type, params):
         """Start the scraping thread"""
         if self.scraper_thread and self.scraper_thread.isRunning():
@@ -1004,7 +897,7 @@ class FacebookScraperUI(QMainWindow):
     
     def log(self, message):
         """Add message to log"""
-        self.log_text.append(message)
+        self.log_text.append(run_log.mask(message))
         # Auto-scroll to bottom
         cursor = self.log_text.textCursor()
         cursor.movePosition(QTextCursor.MoveOperation.End)

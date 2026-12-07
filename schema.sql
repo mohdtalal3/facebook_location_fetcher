@@ -14,9 +14,13 @@ CREATE TABLE IF NOT EXISTS authors (
 );
 
 CREATE TABLE IF NOT EXISTS scraped_posts (
-    post_id    TEXT PRIMARY KEY,
-    post_type  TEXT,
-    scraped_at TEXT
+    post_id     TEXT PRIMARY KEY,
+    post_type   TEXT,
+    source_id   TEXT,                       -- group/page the post came from (NULL = unknown/old)
+    interaction SMALLINT NOT NULL DEFAULT 1, -- 1 = comments scraped, 0 = likes scraped
+    status      SMALLINT NOT NULL DEFAULT 2, -- 0 pending, 1 processing, 2 done, 3 failed
+    attempts    SMALLINT NOT NULL DEFAULT 0, -- failed comment fetches
+    scraped_at  TEXT
 );
 
 CREATE TABLE IF NOT EXISTS pfbid_map (
@@ -32,13 +36,27 @@ CREATE TABLE IF NOT EXISTS sources (
     brand     TEXT
 );
 
+-- brands and links saved in the desktop app, read by the post fetcher
+CREATE TABLE IF NOT EXISTS saved_links (
+    brand     TEXT NOT NULL,
+    url       TEXT NOT NULL,
+    source_id TEXT,               -- resolved group/page id (cached)
+    position  INTEGER NOT NULL DEFAULT 0,
+    PRIMARY KEY (brand, url)
+);
+
 CREATE TABLE IF NOT EXISTS author_sources (
     user_id    TEXT,
     source_id  TEXT,
     first_seen TEXT,
     last_seen  TEXT,
     sightings  INTEGER NOT NULL DEFAULT 0,
+    interaction SMALLINT NOT NULL DEFAULT 1, -- 1 = comment, 0 = like
     PRIMARY KEY (user_id, source_id)
+    -- NOTE: when the likes scraper ships, both PKs become (.., interaction)
+    -- (scraped_posts: (post_id, interaction); this table: (user_id, source_id,
+    -- interaction)) and the ON CONFLICT targets in author_db follow. Done with
+    -- the scrapers paused - an old-code ON CONFLICT would fail after the swap.
 );
 
 CREATE INDEX IF NOT EXISTS idx_authors_pending_location
@@ -53,6 +71,15 @@ CREATE INDEX IF NOT EXISTS idx_sources_brand
 -- columns for pre-existing partial tables (safe on fresh databases too)
 ALTER TABLE authors ADD COLUMN IF NOT EXISTS status TEXT;
 ALTER TABLE authors ADD COLUMN IF NOT EXISTS last_comment_date TEXT;
+ALTER TABLE scraped_posts ADD COLUMN IF NOT EXISTS source_id TEXT;
+ALTER TABLE scraped_posts ADD COLUMN IF NOT EXISTS interaction SMALLINT NOT NULL DEFAULT 1;
+ALTER TABLE scraped_posts ADD COLUMN IF NOT EXISTS status SMALLINT NOT NULL DEFAULT 2;
+ALTER TABLE scraped_posts ADD COLUMN IF NOT EXISTS attempts SMALLINT NOT NULL DEFAULT 0;
+-- only unfinished rows are indexed, so the queue stays fast and small
+CREATE INDEX IF NOT EXISTS idx_scraped_posts_queue
+    ON scraped_posts(status, scraped_at) WHERE status <> 2;
+ALTER TABLE author_sources ADD COLUMN IF NOT EXISTS interaction SMALLINT NOT NULL DEFAULT 1;
+CREATE INDEX IF NOT EXISTS idx_scraped_posts_source ON scraped_posts(source_id);
 ALTER TABLE authors ADD COLUMN IF NOT EXISTS profile_url TEXT;  -- resolved link, e.g. facebook.com/tammykolden
 ALTER TABLE sources ADD COLUMN IF NOT EXISTS brand TEXT;
 

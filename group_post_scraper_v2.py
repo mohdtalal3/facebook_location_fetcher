@@ -557,11 +557,12 @@ def extract_post_data(node, group_name=None):
     return post_data
 
 
-def fetch_posts(limit=10, min_comments=0, batch_size=10, on_batch_complete=None, resume=False, max_hours=0, deadline=None, group_id=None, doc_id=None, name_out=None):
+def fetch_posts(limit=10, min_comments=0, batch_size=10, on_batch_complete=None, resume=False, max_hours=0, deadline=None, group_id=None, doc_id=None, name_out=None, cursor_out=None):
     """Fetch posts from Facebook group
 
     Args:
-        limit: Maximum number of posts to fetch (0 = unlimited, run until the feed ends)
+        limit: Stop after the feed page that reaches this many posts, so a few
+               extra may be returned (0 = unlimited, run until the feed ends)
         min_comments: Minimum number of comments required for a post to be included (0 = no filter)
         batch_size: Number of posts to fetch before calling on_batch_complete callback
         on_batch_complete: Optional callback function(batch_posts, total_so_far, limit) called after each batch
@@ -602,7 +603,6 @@ def fetch_posts(limit=10, min_comments=0, batch_size=10, on_batch_complete=None,
               f"keeps running after it)")
 
     while limit <= 0 or len(all_posts) < limit:
-        limit_reached = False
         if deadline and time.time() > deadline:
             run_log.log(f"⏱️ Scraping deadline reached - stopping. Saved cursor lets "
                   f"you resume later; the location filler continues until all "
@@ -721,7 +721,8 @@ def fetch_posts(limit=10, min_comments=0, batch_size=10, on_batch_complete=None,
                     if edge_node.get('__typename') == 'Story':
                         story_nodes.append(edge_node)
             
-            # Process all found Story nodes
+            # Process all found Story nodes. No stop at `limit` inside a page:
+            # the cursor moves past the whole page, so every post is kept
             for story_node in story_nodes:
                 # NOTE: reels/videos are INCLUDED (client request) - no skip
 
@@ -749,7 +750,7 @@ def fetch_posts(limit=10, min_comments=0, batch_size=10, on_batch_complete=None,
                         continue
                 
                 post_data = extract_post_data(story_node, GROUP_NAME)
-                if post_data and (limit <= 0 or len(all_posts) < limit):
+                if post_data:
                     batch_posts.append(post_data)
                     all_posts.append(post_data)
                     posts_found += 1
@@ -760,10 +761,6 @@ def fetch_posts(limit=10, min_comments=0, batch_size=10, on_batch_complete=None,
                         run_log.log(f"\n📦 Batch complete: {len(batch_posts)} posts. Total: {len(all_posts)}/{limit}")
                         on_batch_complete(batch_posts, len(all_posts), limit)
                         batch_posts = []  # Reset batch
-
-                    if limit > 0 and len(all_posts) >= limit:
-                        limit_reached = True
-                        break
 
             # NOTE: no break here - keep iterating items so page_info
             # (usually the last item) is still collected for the cursor
@@ -779,10 +776,13 @@ def fetch_posts(limit=10, min_comments=0, batch_size=10, on_batch_complete=None,
         # Persist cursor for resume. Kept even when the feed is exhausted,
         # so a later resume continues from the same spot instead of restarting
         if next_cursor:
-            cursor_store.save_cursor("group", gid, next_cursor)
+            if cursor_out is None:
+                cursor_store.save_cursor("group", gid, next_cursor)
+            else:
+                cursor_out["cursor"] = next_cursor  # caller saves it
 
         # Check if we should continue
-        if limit_reached or not next_cursor or (limit > 0 and len(all_posts) >= limit):
+        if not next_cursor or (limit > 0 and len(all_posts) >= limit):
             run_log.log("No more pages or reached limit. Stopping.")
             break
         

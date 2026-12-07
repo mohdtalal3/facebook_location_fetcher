@@ -15,7 +15,7 @@ html_debug/
 group_post/
 page_post/
 simple_post/
-
+test.txt
 # Scraped notes / data files
 aldi_post_ids.txt
 remembered_user_ids.txt
@@ -50,3 +50,14 @@ login.py
 
 # Flask session key (use DASHBOARD_SECRET_KEY in .env)
 dashboard/.secret_key
+
+# scraper log folders copied in for backfills (can contain proxy details)
+*_logs/
+
+# client CSV exports (personal data)
+exports/
+
+# saved feed positions
+cursors_merged.json
+aldi.txt
+tj.json

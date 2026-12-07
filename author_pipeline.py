@@ -13,7 +13,7 @@ from fb_location import get_location_about, resolve_pfbid
 import author_db
 import run_log
 
-COMMENT_WORKERS = 15  # parallel posts whose comments are fetched at once
+COMMENT_WORKERS = 30  # parallel posts whose comments are fetched at once
 LOCATION_WORKERS = 10  # parallel /about lookups for new authors
 
 
@@ -105,11 +105,11 @@ def record_authors(comments, cookies=None):
         run_log.log("  (no authors found)")
         return
     saved = _save_counts(counts, cookies)
-    run_log.log(f"  ✅ {len(saved)} unique authors saved to {author_db.DB_PATH} "
+    run_log.log(f"  ✅ {len(saved)} unique authors saved to the database "
                 f"(locations filled by background thread)")
 
 
-def _process_single_post(post, post_type, cookies):
+def _process_single_post(post, post_type, cookies, source_id=None):
     """Fetch + count one post's comments. Returns a counts dict (thread-safe:
     only reads the DB and returns local data)."""
     post_id = post.get("post_id")
@@ -128,29 +128,9 @@ def _process_single_post(post, post_type, cookies):
         return {}
 
     counts = _aggregate(comments)
-    author_db.mark_post_scraped(post_id, post_type)
+    author_db.mark_post_scraped(post_id, post_type, source_id=source_id)
     total = sum(v["count"] for v in counts.values())
     run_log.log(f"  ✓ Post {post_id}: {total} comments from {len(counts)} authors")
-    return counts
-
-
-def process_single_post_saved(post, post_type, cookies=None, source_id=None, source_name=None, brand=None, source_url=None):
-    """Fetch one post's comments, count authors, save to DB immediately.
-
-    Used by the parallel multi-group consumer pool, where each post is
-    processed independently (no batch aggregation needed since location
-    lookups happen in the background filler).
-
-    source_id/source_name: the group/page this post came from - recorded
-    in the source-tracking tables when provided. brand: optional client
-    brand tag for per-brand exports."""
-    counts = _process_single_post(post, post_type, cookies)
-    if counts:
-        author_db.upsert_author_counts(counts)
-        if source_id:
-            author_db.upsert_source(source_id, post_type.replace("_post", ""), source_name,
-                                    url=source_url, brand=brand)
-            author_db.record_author_sources(counts, source_id)
     return counts
 
 
@@ -166,7 +146,7 @@ def process_post_batch(batch_posts, post_type, cookies=None, source_id=None, sou
 
     merged = {}
     with ThreadPoolExecutor(max_workers=COMMENT_WORKERS) as pool:
-        results = pool.map(lambda p: _process_single_post(p, post_type, cookies), batch_posts)
+        results = pool.map(lambda p: _process_single_post(p, post_type, cookies, source_id), batch_posts)
         for counts in results:
             for uid, info in counts.items():
                 if uid in merged:

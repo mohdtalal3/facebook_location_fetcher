@@ -506,11 +506,12 @@ def post_already_exists(post_id, base_folder, name_folder):
     return os.path.exists(post_file)
 
 
-def fetch_posts(limit=10, min_comments=0, batch_size=10, on_batch_complete=None, resume=False, max_hours=0, deadline=None, user_id=None, doc_id=None, name_out=None):
+def fetch_posts(limit=10, min_comments=0, batch_size=10, on_batch_complete=None, resume=False, max_hours=0, deadline=None, user_id=None, doc_id=None, name_out=None, cursor_out=None):
     """Fetch posts from Facebook page
 
     Args:
-        limit: Maximum number of posts to fetch (0 = unlimited, run until the feed ends)
+        limit: Stop after the feed page that reaches this many posts, so a few
+               extra may be returned (0 = unlimited, run until the feed ends)
         min_comments: Minimum number of comments required for a post to be included (0 = no filter)
         batch_size: Number of posts to fetch before calling on_batch_complete callback
         on_batch_complete: Optional callback function(batch_posts, total_so_far, limit) called after each batch
@@ -745,13 +746,8 @@ def fetch_posts(limit=10, min_comments=0, batch_size=10, on_batch_complete=None,
                 
             feedback_id = _dig(node, "feedback", "id")
 
-            message = (
-                node.get("comet_sections", {})
-                .get("content", {})
-                .get("story", {})
-                .get("message", {})
-                .get("text")
-            )
+            # posts without text have "message": null
+            message = _dig(node, "comet_sections", "content", "story", "message", "text")
 
             permalink = None
             try:
@@ -792,9 +788,9 @@ def fetch_posts(limit=10, min_comments=0, batch_size=10, on_batch_complete=None,
                 run_log.log(f"\n📦 Batch complete: {len(batch_posts)} posts. Total: {len(all_posts)}/{limit}")
                 on_batch_complete(batch_posts, len(all_posts), limit)
                 batch_posts = []  # Reset batch
-            
-            if limit > 0 and len(all_posts) >= limit:
-                break
+
+        # no break at `limit` inside a page: the cursor moves past the whole
+        # page, so every post on it has to be kept
 
         # update cursor - get page_info from timeline_block or find it in cleaned_data
         page_info = timeline_block["node"]["timeline_list_feed_units"].get("page_info")
@@ -812,7 +808,10 @@ def fetch_posts(limit=10, min_comments=0, batch_size=10, on_batch_complete=None,
         # Persist cursor for resume. Kept even when the feed is exhausted,
         # so a later resume continues from the same spot instead of restarting
         if cursor:
-            cursor_store.save_cursor("page", uid, cursor)
+            if cursor_out is None:
+                cursor_store.save_cursor("page", uid, cursor)
+            else:
+                cursor_out["cursor"] = cursor  # caller saves it
 
         if not cursor:
             run_log.log("No more pages. Stopping pagination.")

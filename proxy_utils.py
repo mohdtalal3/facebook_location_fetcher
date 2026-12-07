@@ -2,6 +2,7 @@ import os
 import random
 import requests
 from dotenv import load_dotenv
+from run_log import mask
 
 load_dotenv()
 
@@ -33,7 +34,7 @@ def rotate_static_proxy():
 
     port = random.randint(STATIC_PORT_MIN, STATIC_PORT_MAX)
     proxy_url = _replace_trailing_port(proxy_base, port)
-    print(f"  🔁 Static proxy rotated → new port {port}  ({proxy_url})")
+    print(f"  🔁 Static proxy rotated → new port {port}  ({mask(proxy_url)})")
     return _build_proxy_dict(proxy_url)
 
 
@@ -125,7 +126,7 @@ def select_proxy(has_cookies: bool):
         proxy_url = static_proxy
         print("🔒 Proxy mode : STATIC  (cookie-based session, fixed IP)")
         print("   Initial port: using STATIC_PROXY as configured")
-        print(f"   Proxy URL   : {proxy_url}")
+        print(f"   Proxy URL   : {mask(proxy_url)}")
         return _build_proxy_dict(proxy_url)
 
     if not rotating_proxy:
@@ -133,5 +134,5 @@ def select_proxy(has_cookies: bool):
         return None
 
     print("🔄 Proxy mode : ROTATING  (no cookies, rotating IP per request)")
-    print(f"   Proxy URL   : {rotating_proxy}")
+    print(f"   Proxy URL   : {mask(rotating_proxy)}")
     return _build_proxy_dict(rotating_proxy)

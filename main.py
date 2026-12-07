@@ -257,7 +257,7 @@ def scrape_simple_post():
     # Record authors (user id, name, gender, comment count, location) in SQLite
     record_authors(comments)
 
-    print(f"\n✅ Done! Authors saved to {author_db.DB_PATH}")
+    print(f"\n✅ Done! Authors saved to the database")
 
 
 def scrape_page_posts():
@@ -320,7 +320,7 @@ def scrape_page_posts():
         max_hours=max_hours,
     )
 
-    print(f"\n✅ Done! Authors saved to {author_db.DB_PATH}")
+    print(f"\n✅ Done! Authors saved to the database")
 
 
 def scrape_group_posts():
@@ -383,7 +383,7 @@ def scrape_group_posts():
         max_hours=max_hours,
     )
 
-    print(f"\n✅ Done! Authors saved to {author_db.DB_PATH}")
+    print(f"\n✅ Done! Authors saved to the database")
 
 
 def main():

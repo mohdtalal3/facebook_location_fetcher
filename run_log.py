@@ -10,6 +10,7 @@ AND is appended to the calling thread's source file with a timestamp.
 """
 import logging
 import os
+import re
 import sys
 import threading
 
@@ -43,6 +44,11 @@ def _logger_for(path):
         return lg
 
 
+def mask(text):
+    """Hide the user:password part of any URL (proxy, database) in a message."""
+    return re.sub(r"""://[^/\s'"]+@""", "://***@", str(text))
+
+
 def set_source(kind, key):
     """Route THIS thread's logging to logs/<kind>_<key>.log."""
     os.makedirs("logs", exist_ok=True)
@@ -63,4 +69,4 @@ def log(msg):
         _tls.path = fallback
         lg = _logger_for(fallback)
         _tls.logger = lg
-    lg.info(msg)
+    lg.info(mask(msg))

@@ -24,7 +24,9 @@ costco...) into ONE central database.
 |---|---|
 | `schema.sql` | **DB structure source of truth**: all tables, columns, indexes. Applied automatically on first connect |
 | `author_db.py` | ALL database functions (Postgres/Supabase via psycopg2). Same signatures as the old SQLite layer. Auto-heal: aborted tx rollback, stale ping, dead reconnect, @_retryable on every op |
-| `author_pipeline.py` | Comment → author processing: `_aggregate` (counts + max created_time), `process_single_post_saved` (per-post, GUI path), `process_post_batch` (batch, CLI path). COMMENT_WORKERS=15 |
+| `author_pipeline.py` | Comment → author processing: `_aggregate` (counts + max created_time), `process_post_batch` (batch, main.py CLI menu only). COMMENT_WORKERS=30 |
+| `post_fetcher.py` | Reads feeds and QUEUES posts (no comments). Waves of 3 sources saved in ONE insert, cursors saved after it; 30-60s pause per wave, 2-3 min after 10 sources, 3-5 min after each round. Called by the GUI |
+| `comment_fetcher.py` | Terminal script that works off the queue: `--workers N`, `--once`, `--retry-failed`. One copy only (advisory lock) |
 | `comment_scraper.py` | GraphQL comment/reply fetching + parsing (`collect_comments`, `fetch_replies`). Extracts author id/name/gender, created_time. `retry_request`: proxy rotation + "comments" throttle stream |
 | `group_post_scraper_v2.py` | Group feed pagination. `fetch_posts(limit, min_comments, batch_size, on_batch_complete, resume, max_hours, deadline, group_id)`. Null-node guards. Reels INCLUDED |
 | `post_scraper.py` | Page feed pagination. Same signature + `user_id` param |
@@ -32,7 +34,7 @@ costco...) into ONE central database.
 | `location_filler.py` | Logged-out filler (Tier 1): drains pending authors, 5 workers/pass, 20s interval. Standalone: `python location_filler.py` |
 | `ads_power_filler.py` | **Logged-in browser filler (Tier 2)**: AdsPower local API → Selenium (view-source navigation) → resolves EVERYTHING logged-out couldn't. Flags: --id, --limit, --once |
 | `throttle.py` | Per-stream rate-limit pauses: feed / comments / locations (2 min, independent) |
-| `facebook_ui.py` | GUI. Wave scheduler in `scrape_group_posts` (WAVE_SIZE=3). Brand field. Simple Post tab |
+| `facebook_ui.py` | GUI. Saved brands + links, "Fetch Posts" (queues only, via post_fetcher). Simple Post tab |
 | `main.py` | CLI menu + `extract_group_id/user_id/post_id_from_url` (3-attempt retry each) |
 | `cursor_store.py` | Pagination cursors — LOCAL per-VM file `cursors.json` (NOT in Supabase, by design) |
 | `run_log.py` | Per-source log files (logs/group_<id>.log etc.), thread-local, file-only |
@@ -57,8 +59,16 @@ authors:        user_id (PK, numeric after conversion), first_name, last_name,
                 gender, location, status, last_comment_date, comment_count, updated_at,
                 profile_url (resolved link e.g. facebook.com/tammykolden; AdsPower filler only, NULL for older rows)
 sources:        source_id (PK), type (group/page), name, url, brand
-author_sources: (user_id, source_id) PK, first_seen, last_seen, sightings
-scraped_posts:  post_id (PK), post_type, scraped_at     ← dedup, prevents re-scraping
+author_sources: (user_id, source_id) PK, first_seen, last_seen, sightings,
+                interaction (1=comment, 0=like; PK gets interaction when the likes
+                scraper ships - swap with scrapers paused, see schema.sql)
+saved_links:    (brand, url) PK, source_id (cached), position   ← brands/links saved in the GUI
+scraped_posts: post_id (PK), post_type, source_id, interaction, status, attempts, scraped_at
+                status 0=pending 1=processing 2=done 3=failed (3 attempts). Default 2.
+                ← dedup AND the comment queue. source_id = group/page the post
+                  came from (NULL for posts scraped before Dec 2026 - backfill
+                  from per-source logs done: ALDI 7,480 + Trader Joe 10,985 = all rows
+                  as of 7 Dec 2026). interaction 1=comments 0=likes
 pfbid_map:      pfbid (PK) → numeric_id                  ← repeat sightings = 0 requests
 brand_summary:  brand (PK), authors, done, pending, no_location,
                 pfbid_failed, numeric_ids, sources, comments   ← status-based counts
@@ -93,15 +103,17 @@ Indexes: PKs everywhere + partial `idx_authors_pending_location (WHERE location 
 
 ## KEY FLOWS
 
-### Scraping (GUI, wave scheduler in facebook_ui.scrape_group_posts)
+### Scraping (two processes on one VM)
 ```
-URLs detected per type (group vs page) → source list
-🌊 Wave: WAVE_SIZE=3 sources fetch feeds in PARALLEL (5 posts each = 15)
-   → all 15 to the comment pool (15 workers) — BLOCKING
-   → next wave (next 3 sources) only after all 15 finish
-   → round-robin rotation until every source completes
-Sources drop out: count reached / feed exhausted / 3 fetch errors
-Global time limit stops everything; cursors saved per source per page
+GUI "Fetch Posts" -> post_fetcher.run
+  waves of 3 sources -> one insert (status 0) -> THEN feed cursors saved
+  30-60s per wave; 2-3 min after >=10 sources; 3-5 min between rounds; no backlog limit
+python comment_fetcher.py
+  claims pending (-> 1), 30 workers, save_post_result = authors + source links
+  + status 2 in ONE transaction (never double counts)
+  error or no post data in the reply -> back of queue; 3 attempts -> 3 (failed)
+  on start: all status 1 -> 0 (why only one copy may run)
+  comments are fetched logged-out (GUI cookies are not passed to it)
 ```
 
 ### Location filling (two tiers)
@@ -140,7 +152,8 @@ ADSPOWER_TABS        pages loaded in parallel tabs per batch (default 1 = one at
 ## COMMANDS
 
 ```
-python facebook_ui.py                 GUI (scraping)
+python facebook_ui.py                 GUI (fetches posts into the queue)
+python comment_fetcher.py              fetches comments for queued posts
 python location_filler.py             logged-out filler (continuous; --once = single pass)
 python ads_power_filler.py            logged-in browser filler (continuous)
 python ads_power_filler.py --id <id>  test ONE author (pfbid or numeric)
@@ -152,7 +165,9 @@ python migrate_to_supabase.py fb_authors.db   one-time SQLite migration
 
 ## DECISIONS & GOTCHAS (written nowhere else)
 
-1. Batch size 5 posts/comment cycle; 15 comment workers (global semaphore cap)
+1. A source's turn ends after the feed page that reaches 5 posts (usually 6) - never
+   stop mid-page, the cursor skips the whole page; 30 comment workers.
+   Log messages go through run_log.mask, which hides user:password in URLs
 2. Reels/videos INCLUDED (no skip) — client request
 3. Comment text NEVER saved — only counts + author identity
 4. Counts accumulate across runs; scraped_posts dedup prevents inflation

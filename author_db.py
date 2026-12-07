@@ -253,23 +253,31 @@ def upsert_source(source_id, source_type, name=None, url=None, brand=None):
     )
 
 
-@_retryable
-def record_author_sources(counts, source_id):
-    """Record that each author in `counts` was seen in `source_id`.
-    counts: {user_id: {..., "count": n}} - n = comments in this batch."""
+_AUTHOR_SOURCES_SQL = """
+    INSERT INTO author_sources (user_id, source_id, first_seen, last_seen, sightings, interaction)
+    VALUES %s
+    ON CONFLICT (user_id, source_id) DO UPDATE SET
+        last_seen = EXCLUDED.last_seen,
+        sightings = author_sources.sightings + EXCLUDED.sightings
+"""
+
+
+def _write_author_sources(cur, counts, source_id, interaction=1):
     now = datetime.now().isoformat(timespec="seconds")
-    rows = [(uid, str(source_id), now, now, info.get("count", 0))
-            for uid, info in counts.items()]
+    rows = [(uid, str(source_id), now, now, info.get("count", 0), interaction)
+            for uid, info in sorted(counts.items())]
+    psycopg2.extras.execute_values(cur, _AUTHOR_SOURCES_SQL, rows)
+
+
+@_retryable
+def record_author_sources(counts, source_id, interaction=1):
+    """Record that each author in `counts` was seen in `source_id`.
+    counts: {user_id: {..., "count": n}} - n = comments in this batch.
+    interaction: 1 = comment, 0 = like (likes need the PK swap, see schema.sql)."""
     with _lock:
         conn = _get_conn()
         cur = conn.cursor()
-        psycopg2.extras.execute_values(cur, """
-            INSERT INTO author_sources (user_id, source_id, first_seen, last_seen, sightings)
-            VALUES %s
-            ON CONFLICT (user_id, source_id) DO UPDATE SET
-                last_seen = EXCLUDED.last_seen,
-                sightings = author_sources.sightings + EXCLUDED.sightings
-        """, rows)
+        _write_author_sources(cur, counts, source_id, interaction)
         cur.close()
         if not _defer:
             conn.commit()
@@ -356,6 +364,33 @@ def merge_author(old_id, new_id, location=None):
             conn.commit()
 
 
+def _write_author_counts(cur, counts, locations=None):
+    now = datetime.now().isoformat(timespec="seconds")
+    rows = []
+    for uid, info in sorted(counts.items()):  # fixed order avoids deadlocks
+        location = (locations or {}).get(uid)
+        last_ts = info.get("last_comment_ts") or 0
+        last_date = (datetime.fromtimestamp(last_ts).isoformat(timespec="seconds")
+                     if last_ts else None)
+        rows.append((uid, info.get("first_name"), info.get("last_name"),
+                     info.get("gender"), location, last_date,
+                     info.get("count", 0), now))
+    psycopg2.extras.execute_values(cur, """
+        INSERT INTO authors (user_id, first_name, last_name, gender, location,
+                             last_comment_date, comment_count, updated_at, status)
+        VALUES %s
+        ON CONFLICT (user_id) DO UPDATE SET
+            comment_count = authors.comment_count + EXCLUDED.comment_count,
+            first_name = COALESCE(authors.first_name, EXCLUDED.first_name),
+            last_name  = COALESCE(authors.last_name,  EXCLUDED.last_name),
+            gender     = COALESCE(authors.gender,     EXCLUDED.gender),
+            location   = COALESCE(NULLIF(EXCLUDED.location, ''), authors.location),
+            last_comment_date = GREATEST(authors.last_comment_date, EXCLUDED.last_comment_date),
+            updated_at = EXCLUDED.updated_at
+    """, rows,
+        template="(%s, %s, %s, %s, %s, %s, %s, %s, 'pending')")
+
+
 @_retryable
 def upsert_author_counts(counts, locations=None):
     """Insert/update authors from one processed batch.
@@ -368,48 +403,187 @@ def upsert_author_counts(counts, locations=None):
     location values are kept unless the new value fills a gap. New rows
     start with status 'pending'; existing statuses are never downgraded.
     """
-    now = datetime.now().isoformat(timespec="seconds")
-    rows = []
-    for uid, info in counts.items():
-        location = (locations or {}).get(uid)
-        last_ts = info.get("last_comment_ts") or 0
-        last_date = (datetime.fromtimestamp(last_ts).isoformat(timespec="seconds")
-                     if last_ts else None)
-        rows.append((uid, info.get("first_name"), info.get("last_name"),
-                     info.get("gender"), location, last_date,
-                     info.get("count", 0), now))
     with _lock:
         conn = _get_conn()
         cur = conn.cursor()
-        psycopg2.extras.execute_values(cur, """
-            INSERT INTO authors (user_id, first_name, last_name, gender, location,
-                                 last_comment_date, comment_count, updated_at, status)
-            VALUES %s
-            ON CONFLICT (user_id) DO UPDATE SET
-                comment_count = authors.comment_count + EXCLUDED.comment_count,
-                first_name = COALESCE(authors.first_name, EXCLUDED.first_name),
-                last_name  = COALESCE(authors.last_name,  EXCLUDED.last_name),
-                gender     = COALESCE(authors.gender,     EXCLUDED.gender),
-                location   = COALESCE(NULLIF(EXCLUDED.location, ''), authors.location),
-                last_comment_date = GREATEST(authors.last_comment_date, EXCLUDED.last_comment_date),
-                updated_at = EXCLUDED.updated_at
-        """, rows,
-            template="(%s, %s, %s, %s, %s, %s, %s, %s, 'pending')")
+        _write_author_counts(cur, counts, locations)
         cur.close()
         if not _defer:
             conn.commit()
 
 
 @_retryable
-def is_post_scraped(post_id):
-    rows = fetch_all("SELECT 1 FROM scraped_posts WHERE post_id = %s", (str(post_id),))
+def is_post_scraped(post_id, interaction=1):
+    """interaction: 1 = comments scraped, 0 = likes scraped."""
+    rows = fetch_all("SELECT 1 FROM scraped_posts WHERE post_id = %s AND interaction = %s",
+                     (str(post_id), interaction))
     return len(rows) > 0
 
 
 @_retryable
-def mark_post_scraped(post_id, post_type):
+def mark_post_scraped(post_id, post_type, source_id=None, interaction=1):
+    """Record a scraped post with the source it came from (NULL if unknown)
+    and the interaction kind (1 comments, 0 likes). An existing row only
+    gains a source_id, nothing else changes."""
     execute(
-        "INSERT INTO scraped_posts (post_id, post_type, scraped_at) VALUES (%s, %s, %s) "
-        "ON CONFLICT (post_id) DO NOTHING",
-        (str(post_id), post_type, datetime.now().isoformat(timespec="seconds")),
+        "INSERT INTO scraped_posts (post_id, post_type, source_id, interaction, scraped_at) "
+        "VALUES (%s, %s, %s, %s, %s) "
+        "ON CONFLICT (post_id) DO UPDATE SET "
+        "source_id = COALESCE(scraped_posts.source_id, EXCLUDED.source_id)",
+        (str(post_id), post_type, str(source_id) if source_id else None, interaction,
+         datetime.now().isoformat(timespec="seconds")),
     )
+
+
+# ---------------------------------------------------------------------------
+# Post queue: the post fetcher adds posts, comment_fetcher.py works them off.
+# scraped_posts.status: 0 pending, 1 processing, 2 done, 3 failed
+# ---------------------------------------------------------------------------
+PENDING, PROCESSING, DONE, FAILED = 0, 1, 2, 3
+MAX_ATTEMPTS = 3
+
+
+def _now():
+    return datetime.now().isoformat(timespec="seconds")
+
+
+def _transaction(work):
+    """Run work(cursor) as one all-or-nothing transaction."""
+    with _lock:
+        conn = _get_conn()
+        try:
+            with conn.cursor() as cur:
+                result = work(cur)
+            conn.commit()
+            return result
+        except Exception:
+            try:
+                conn.rollback()
+            except Exception:
+                pass
+            raise
+
+
+@_retryable
+def queue_posts(posts):
+    """Add [(post_id, post_type, source_id)] as pending in one insert. Known
+    posts (any status) are left alone. Returns how many were new."""
+    unique = {str(p): (t, str(s)) for p, t, s in posts if p}
+    rows = [(p, t, s, 1, PENDING, _now()) for p, (t, s) in unique.items()]
+    if not rows:
+        return 0
+    return _transaction(lambda cur: len(psycopg2.extras.execute_values(
+        cur,
+        "INSERT INTO scraped_posts (post_id, post_type, source_id, interaction, status, scraped_at) "
+        "VALUES %s ON CONFLICT (post_id) DO NOTHING RETURNING post_id",
+        rows, fetch=True)))
+
+
+@_retryable
+def claim_posts(limit):
+    """Take up to `limit` of the oldest pending posts and mark them processing.
+    Returns [(post_id, post_type, source_id)]."""
+    def work(cur):
+        cur.execute(
+            "UPDATE scraped_posts SET status = %s WHERE post_id IN ("
+            "  SELECT post_id FROM scraped_posts WHERE status = %s AND interaction = 1 "
+            "  ORDER BY scraped_at LIMIT %s FOR UPDATE SKIP LOCKED) "
+            "RETURNING post_id, post_type, source_id",
+            (PROCESSING, PENDING, limit))
+        return cur.fetchall()
+    return _transaction(work)
+
+
+@_retryable
+def requeue_posts(status=PROCESSING):
+    """Put processing (after a stop/crash) or failed posts back to pending."""
+    def work(cur):
+        cur.execute("UPDATE scraped_posts SET status = %s, attempts = 0 WHERE status = %s",
+                    (PENDING, status))
+        return cur.rowcount
+    return _transaction(work)
+
+
+@_retryable
+def fail_post(post_id):
+    """Count a failed attempt: back of the pending queue, or failed after
+    MAX_ATTEMPTS. Returns the new status."""
+    def work(cur):
+        cur.execute(
+            "UPDATE scraped_posts SET attempts = attempts + 1, scraped_at = %s, "
+            "status = CASE WHEN attempts + 1 >= %s THEN %s ELSE %s END "
+            "WHERE post_id = %s AND status = %s RETURNING status",
+            (_now(), MAX_ATTEMPTS, FAILED, PENDING, str(post_id), PROCESSING))
+        row = cur.fetchone()
+        return row[0] if row else None
+    return _transaction(work)
+
+
+@_retryable
+def save_post_result(post_id, counts, source_id):
+    """Save one post's authors AND mark it done in a single transaction, so a
+    crash or retry can never count the same post twice.
+    Returns False if the post was already done."""
+    def work(cur):
+        cur.execute(
+            "UPDATE scraped_posts SET status = %s, scraped_at = %s "
+            "WHERE post_id = %s AND status <> %s",
+            (DONE, _now(), str(post_id), DONE))
+        if cur.rowcount == 0:
+            return False
+        if not counts:
+            return True
+        # pfbids already resolved earlier are counted under their numeric id
+        merged = {uid: dict(info) for uid, info in counts.items()}
+        pfbids = [u for u in merged if str(u).startswith("pfbid")]
+        if pfbids:
+            cur.execute("SELECT pfbid, numeric_id FROM pfbid_map WHERE pfbid = ANY(%s)", (pfbids,))
+            for pfbid, numeric in cur.fetchall():
+                info = merged.pop(pfbid)
+                if numeric in merged:
+                    merged[numeric]["count"] += info["count"]
+                else:
+                    merged[numeric] = info
+        _write_author_counts(cur, merged)
+        if source_id:
+            _write_author_sources(cur, merged, source_id)
+        return True
+    return _transaction(work)
+
+
+@_retryable
+def queue_size(status=PENDING):
+    return fetch_all("SELECT COUNT(*) FROM scraped_posts WHERE status = %s", (status,))[0][0]
+
+
+# ---------------------------------------------------------------------------
+# Saved brands and their group/page links (used by the desktop app)
+# ---------------------------------------------------------------------------
+@_retryable
+def saved_links(brand=None):
+    """[(brand, url, source_id)], one brand or all of them."""
+    sql = "SELECT brand, url, source_id FROM saved_links "
+    if brand:
+        return fetch_all(sql + "WHERE brand = %s ORDER BY position", (brand,))
+    return fetch_all(sql + "ORDER BY brand, position")
+
+
+@_retryable
+def save_brand_links(brand, urls):
+    """Replace a brand's saved links (empty list removes the brand)."""
+    urls = list(dict.fromkeys(u.strip() for u in urls if u.strip()))
+
+    def work(cur):
+        cur.execute("SELECT url, source_id FROM saved_links WHERE brand = %s", (brand,))
+        known = dict(cur.fetchall())
+        cur.execute("DELETE FROM saved_links WHERE brand = %s", (brand,))
+        for i, url in enumerate(urls):
+            cur.execute("INSERT INTO saved_links (brand, url, source_id, position) "
+                        "VALUES (%s, %s, %s, %s)", (brand, url, known.get(url), i))
+        return len(urls)
+    return _transaction(work)
+
+
+@_retryable
+def set_saved_source_id(url, source_id):
+    execute("UPDATE saved_links SET source_id = %s WHERE url = %s", (str(source_id), url))
