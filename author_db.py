@@ -14,6 +14,7 @@ import hashlib
 import os
 import threading
 import time
+from collections import Counter
 from datetime import datetime
 
 from dotenv import load_dotenv
@@ -485,15 +486,15 @@ def _transaction(work):
 @_retryable
 def queue_posts(posts):
     """Add [(post_id, post_type, source_id)] as pending in one insert. Known
-    posts (any status) are left alone. Returns how many were new."""
+    posts (any status) are left alone. Returns {source_id: new posts}."""
     unique = {str(p): (t, str(s)) for p, t, s in posts if p}
     rows = [(p, t, s, 1, PENDING, _now()) for p, (t, s) in unique.items()]
     if not rows:
-        return 0
-    return _transaction(lambda cur: len(psycopg2.extras.execute_values(
+        return {}
+    return _transaction(lambda cur: Counter(r[0] for r in psycopg2.extras.execute_values(
         cur,
         "INSERT INTO scraped_posts (post_id, post_type, source_id, interaction, status, scraped_at) "
-        "VALUES %s ON CONFLICT (post_id) DO NOTHING RETURNING post_id",
+        "VALUES %s ON CONFLICT (post_id) DO NOTHING RETURNING source_id",
         rows, fetch=True)))
 
 

@@ -4,12 +4,14 @@ It does NOT fetch comments - run comment_fetcher.py in a separate terminal
 for that. Used by the desktop app (facebook_ui.py).
 
 Pacing: sources are worked 3 at a time and their posts saved together, then a
-short pause; a longer pause after every 10 sources and after each full round.
+short pause; a longer pause after each full round.
 Rounds repeat until every source is finished.
 """
+import os
 import random
 import time
 import traceback
+from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 
 import author_db
@@ -23,9 +25,14 @@ from main import extract_group_id_from_url, extract_user_id_from_url
 WAVE_SIZE = 3        # sources fetching feeds in parallel
 POSTS_PER_TURN = 5   # a turn ends after the feed page that reaches this many
 WAVE_PAUSE = (30, 60)        # seconds, after each wave
-SOURCES_PER_BREAK = 10       # longer pause once this many sources were fetched
-BREAK_PAUSE = (120, 180)     # seconds, after those
 ROUND_PAUSE = (180, 300)     # seconds, after each full round
+ROUNDS_LOG = os.path.join("logs", "rounds.log")  # one overview for all sources
+
+
+def _rounds_log(line):
+    os.makedirs(os.path.dirname(ROUNDS_LOG), exist_ok=True)
+    with open(ROUNDS_LOG, "a", encoding="utf-8") as f:
+        f.write(f"{time.strftime('%Y-%m-%d %H:%M:%S')} | {line}\n")
 
 
 def _is_group(url):
@@ -78,7 +85,8 @@ def _fetch_turn(src, min_comments, deadline, log):
 
 def _save_wave(wave, results, log):
     """Save all the wave's posts in one insert, THEN move the feed cursors, so
-    a crash or database error never skips posts. Returns the number of new posts, None on failure."""
+    a crash or database error never skips posts.
+    Returns {source_id: new posts}, None on failure."""
     rows = [(p.get("post_id"), src["type"], src["id"])
             for src, result in zip(wave, results) if result for p in result[0]]
     try:
@@ -91,7 +99,8 @@ def _save_wave(wave, results, log):
         if result and result[1]:
             kind = "group" if src["type"] == "group_post" else "page"
             cursor_store.save_cursor(kind, src["id"], result[1])
-    log(f"📥 Saved {len(rows)} posts: {new} new, {len(rows) - new} already known")
+    total = sum(new.values())
+    log(f"📥 Saved {len(rows)} posts: {total} new, {len(rows) - total} already known")
     return new
 
 
@@ -100,6 +109,14 @@ def _pause(seconds, deadline, log):
         seconds = min(seconds, max(0, deadline - time.time()))
     log(f"⏸️ Pausing {seconds:.0f}s" if seconds < 90 else f"⏸️ Pausing {seconds / 60:.1f} min")
     time.sleep(seconds)
+
+
+def _round_total(number, totals, log, note=""):
+    line = (f"ROUND {number} TOTAL{note}: {totals['sources']} sources, fetched {totals['fetched']}, "
+            f"new {totals['new']}, already known {totals['fetched'] - totals['new']}, "
+            f"failed {totals['failed']}")
+    _rounds_log(line)
+    log(f"📊 {line}")
 
 
 def run(links, count=0, min_comments=0, resume=False, max_hours=0,
@@ -112,7 +129,8 @@ def run(links, count=0, min_comments=0, resume=False, max_hours=0,
 
     sources = _resolve(links, cookies, group_doc_id, page_doc_id, resume, log)
     queued = 0
-    since_break = 0
+    round_no, totals = 1, Counter()
+    _rounds_log(f"===== Run started: {len(sources)} sources =====")
     this_round, next_round = list(sources), []
     time_up = False
     while this_round:
@@ -127,7 +145,18 @@ def run(links, count=0, min_comments=0, resume=False, max_hours=0,
                 lambda s: _fetch_turn(s, min_comments, deadline, log), wave))
 
         new = _save_wave(wave, results, log)
-        queued += new or 0
+        queued += sum(new.values()) if new is not None else 0
+
+        for src, result in zip(wave, results):
+            name = f"{src['brand'] or '-'} | {src['url']}"
+            totals["sources"] += 1
+            if result is None or new is None:
+                totals["failed"] += 1
+                _rounds_log(f"{name} | {'FETCH FAILED' if result is None else 'NOT SAVED'}")
+                continue
+            fetched, added = len(result[0]), new.get(str(src["id"]), 0)
+            totals.update(fetched=fetched, new=added)
+            _rounds_log(f"{name} | fetched {fetched} | new {added} | known {fetched - added}")
 
         for src, result in zip(wave, results):
             if result is None or new is None:
@@ -147,20 +176,16 @@ def run(links, count=0, min_comments=0, resume=False, max_hours=0,
                     continue
             next_round.append(src)
 
-        since_break += len(wave)
         round_over = not this_round
         if round_over:
+            _round_total(round_no, totals, log)
+            round_no, totals = round_no + 1, Counter()
             this_round, next_round = next_round, []
         if not this_round:
             break  # everything finished, nothing to wait for
-        if round_over:
-            since_break = 0
-            _pause(random.uniform(*ROUND_PAUSE), deadline, log)
-        elif since_break >= SOURCES_PER_BREAK:
-            since_break = 0
-            _pause(random.uniform(*BREAK_PAUSE), deadline, log)
-        else:
-            _pause(random.uniform(*WAVE_PAUSE), deadline, log)
+        _pause(random.uniform(*(ROUND_PAUSE if round_over else WAVE_PAUSE)), deadline, log)
 
+    if totals:
+        _round_total(round_no, totals, log, " (stopped before the end)")
     return (f"{queued} new posts queued from {len(sources)} source(s)"
             + (" - TIME LIMIT REACHED" if time_up else ""))
