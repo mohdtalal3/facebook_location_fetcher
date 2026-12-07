@@ -50,7 +50,7 @@ TABS = max(1, int(os.getenv("ADSPOWER_TABS", "1")))  # pages loaded at once
 LOAD_TIMEOUT = 25  # max seconds to wait for a batch of tabs to finish loading
 PAGE_LOAD_WAIT = 0  # DEBUG: no render wait (user debugging)
 BATCH_SIZE = 50     # authors a profile saves, then it pushes them to the DB and pauses
-PROFILE_START_GAP = 5  # seconds between launching each profile's browser
+PROFILE_START_GAP = (30, 40)  # random seconds between launching each profile's browser
 
 # Rest schedule (anti-ban pacing). A "batch" = BATCH_SIZE authors saved.
 BATCH_PAUSE = (10, 15)            # seconds, random, after every batch
@@ -471,8 +471,10 @@ def run(limit=None, once=False, max_profiles=None):
     threads = []
     try:
         for i, profile in enumerate(profiles):
-            if i:  # stagger browser starts (AdsPower's local API is rate limited)
-                stop.wait(PROFILE_START_GAP)
+            if i:  # stagger browser starts, so accounts don't all appear at once
+                gap = random.uniform(*PROFILE_START_GAP)
+                print(f"⏳ next browser ({profile}) starts in {gap:.0f}s", flush=True)
+                stop.wait(gap)
             t = threading.Thread(target=_worker, name=f"adspower-{profile}",
                                  args=(profile, q, stats, stats_lock, stop), daemon=True)
             t.start()
