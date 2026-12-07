@@ -25,7 +25,7 @@ costco...) into ONE central database.
 | `schema.sql` | **DB structure source of truth**: all tables, columns, indexes. Applied on connect only when the file changed (hash in table schema_version) |
 | `author_db.py` | ALL database functions (Postgres/Supabase via psycopg2). Same signatures as the old SQLite layer. Auto-heal: aborted tx rollback, stale ping, dead reconnect, @_retryable on every op |
 | `author_pipeline.py` | Comment → author processing: `_aggregate` (counts + max created_time), `process_post_batch` (batch, main.py CLI menu only). COMMENT_WORKERS=30 |
-| `post_fetcher.py` | Reads feeds and QUEUES posts (no comments). Waves of 3 sources saved in ONE insert, cursors saved after it; 30-60s pause per wave, 1-2 min after each round. Overview in logs/rounds.log. Called by the GUI |
+| `post_fetcher.py` | Reads feeds and QUEUES posts (no comments). Waves of 3 sources saved in ONE insert, cursors saved after it; 10-20s pause per wave, 1-2 min after each round. Overview in logs/rounds.log. Called by the GUI |
 | `comment_fetcher.py` | Terminal script that works off the queue: `--workers N`, `--once`, `--retry-failed`. One copy only (advisory lock) |
 | `comment_scraper.py` | GraphQL comment/reply fetching + parsing (`collect_comments`, `fetch_replies`). Extracts author id/name/gender, created_time. `retry_request`: proxy rotation + "comments" throttle stream |
 | `group_post_scraper_v2.py` | Group feed pagination. `fetch_posts(limit, min_comments, batch_size, on_batch_complete, resume, max_hours, deadline, group_id)`. Null-node guards. Reels INCLUDED |
@@ -107,7 +107,7 @@ Indexes: PKs everywhere + partial `idx_authors_pending_location (WHERE location 
 ```
 GUI "Fetch Posts" -> post_fetcher.run
   waves of 3 sources -> one insert (status 0) -> THEN feed cursors saved
-  30-60s per wave; 1-2 min between rounds; no backlog limit
+  10-20s per wave; 1-2 min between rounds; no backlog limit
 python comment_fetcher.py
   claims 100 pending at a time (-> 1) into memory, 30 workers; >=10s between claims, 60s when empty, save_post_result = authors + source links
   + status 2 in ONE transaction (never double counts)

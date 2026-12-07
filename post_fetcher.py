@@ -24,7 +24,7 @@ from main import extract_group_id_from_url, extract_user_id_from_url
 
 WAVE_SIZE = 3        # sources fetching feeds in parallel
 POSTS_PER_TURN = 5   # a turn ends after the feed page that reaches this many
-WAVE_PAUSE = (30, 60)        # seconds, after each wave
+WAVE_PAUSE = (10, 20)        # seconds, after each wave
 ROUND_PAUSE = (60, 120)      # seconds, after each full round
 ROUNDS_LOG = os.path.join("logs", "rounds.log")  # one overview for all sources
 
