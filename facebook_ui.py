@@ -11,7 +11,7 @@ from PyQt6.QtWidgets import (QApplication, QMainWindow, QWidget, QVBoxLayout,
                              QTextEdit, QComboBox, QSpinBox, QTabWidget,
                              QProgressBar, QGroupBox, QMessageBox, QDialog,
                              QDialogButtonBox, QFrame, QCheckBox)
-from PyQt6.QtCore import QThread, pyqtSignal, Qt
+from PyQt6.QtCore import QThread, QTimer, pyqtSignal, Qt
 from PyQt6.QtGui import QFont, QTextCursor
 
 # Import scraper modules
@@ -576,7 +576,7 @@ class FacebookScraperUI(QMainWindow):
 
         self.tabs.addTab(self.simple_post_tab, "Simple Post")
         self.tabs.addTab(self.posts_tab, "Posts (Groups + Pages)")
-        self.load_brands()
+        QTimer.singleShot(100, self.load_brands)  # after the window is up
         
         # Progress bar
         self.progress_bar = QProgressBar()

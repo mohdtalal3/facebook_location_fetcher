@@ -10,6 +10,7 @@ Dialect notes (SQLite -> Postgres):
     MAX(a, b) scalar           -> GREATEST(a, b)
     PRAGMA migrations          -> CREATE TABLE IF NOT EXISTS + ADD COLUMN IF NOT EXISTS
 """
+import hashlib
 import os
 import threading
 import time
@@ -19,6 +20,7 @@ from dotenv import load_dotenv
 load_dotenv()
 
 import psycopg2
+import psycopg2.errors
 import psycopg2.extras
 
 DB_CONNECTION = os.getenv("DB_CONNECTION", "").strip()
@@ -112,11 +114,25 @@ def _retryable(fn):
 
 
 def _init_schema():
+    """Apply schema.sql only when the file changed since it was last applied.
+    Running it on every start is slow and its ALTER TABLEs lock live tables."""
     schema_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "schema.sql")
+    with open(schema_path, encoding="utf-8") as f:
+        sql = f.read()
+    version = hashlib.sha256(sql.encode()).hexdigest()
     with _conn.cursor() as cur:
-        with open(schema_path, encoding="utf-8") as f:
-            cur.execute(f.read())
-        _conn.commit()
+        try:
+            cur.execute("SELECT hash FROM schema_version")
+            applied = cur.fetchone()
+        except psycopg2.errors.UndefinedTable:
+            _conn.rollback()
+            applied = None
+        if not applied or applied[0] != version:
+            cur.execute(sql)
+            cur.execute("CREATE TABLE IF NOT EXISTS schema_version (hash TEXT)")
+            cur.execute("DELETE FROM schema_version")
+            cur.execute("INSERT INTO schema_version (hash) VALUES (%s)", (version,))
+    _conn.commit()
 
 
 @_retryable
@@ -131,6 +147,8 @@ def fetch_all(sql, params=None):
             cur.execute(sql)  # no params: literal % (LIKE patterns) stay untouched
         rows = cur.fetchall()
         cur.close()
+        if not _defer:
+            conn.commit()  # don't sit "idle in transaction" holding locks
         return rows
 
 

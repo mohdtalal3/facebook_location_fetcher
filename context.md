@@ -22,7 +22,7 @@ costco...) into ONE central database.
 
 | file | read it for |
 |---|---|
-| `schema.sql` | **DB structure source of truth**: all tables, columns, indexes. Applied automatically on first connect |
+| `schema.sql` | **DB structure source of truth**: all tables, columns, indexes. Applied on connect only when the file changed (hash in table schema_version) |
 | `author_db.py` | ALL database functions (Postgres/Supabase via psycopg2). Same signatures as the old SQLite layer. Auto-heal: aborted tx rollback, stale ping, dead reconnect, @_retryable on every op |
 | `author_pipeline.py` | Comment → author processing: `_aggregate` (counts + max created_time), `process_post_batch` (batch, main.py CLI menu only). COMMENT_WORKERS=30 |
 | `post_fetcher.py` | Reads feeds and QUEUES posts (no comments). Waves of 3 sources saved in ONE insert, cursors saved after it; 30-60s pause per wave, 2-3 min after 10 sources, 3-5 min after each round. Called by the GUI |
