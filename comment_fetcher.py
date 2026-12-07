@@ -13,6 +13,7 @@ import os
 import sys
 import time
 import traceback
+from collections import deque
 from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 
 import psycopg2
@@ -21,7 +22,10 @@ import author_db
 import run_log
 from author_pipeline import COMMENT_WORKERS, _aggregate, fetch_comments_for_post
 
-IDLE_SLEEP = 10        # seconds between checks when nothing is pending
+BATCH_SIZE = 100       # posts taken from the database at once, kept in memory
+CHECK_GAP = 10         # at least this many seconds between two takes
+EMPTY_WAIT = 60        # seconds before looking again when nothing was pending
+ERROR_SLEEP = 10       # seconds before retrying after an error
 PROGRESS_EVERY = 30    # seconds between progress lines
 FAILS_IN_A_ROW = 20    # this many failures in a row = proxy/block problem
 FAIL_PAUSE = 120       # seconds to cool down then
@@ -75,14 +79,20 @@ def run(workers, once=False):
     done = failed = comments = fails_in_a_row = 0
     last_report = time.time()
     idle = False
+    next_check = 0.0
+    buffer = deque()  # claimed posts waiting for a free worker
     in_flight = set()
     pool = ThreadPoolExecutor(max_workers=workers)
 
     while True:
         try:
-            if len(in_flight) < workers:
-                for post in author_db.claim_posts(workers - len(in_flight)):
-                    in_flight.add(pool.submit(process, *post))
+            # refill only when the batch is used up and a worker has nothing to do
+            drained = not buffer and len(in_flight) < workers
+            if drained and (time.time() >= next_check or (once and not in_flight)):
+                buffer.extend(author_db.claim_posts(BATCH_SIZE))
+                next_check = time.time() + (CHECK_GAP if buffer else EMPTY_WAIT)
+            while buffer and len(in_flight) < workers:
+                in_flight.add(pool.submit(process, *buffer.popleft()))
 
             if not in_flight:
                 if not idle:
@@ -91,7 +101,7 @@ def run(workers, once=False):
                     idle = True
                 if once:
                     break
-                time.sleep(IDLE_SLEEP)
+                time.sleep(max(0.0, next_check - time.time()))
                 continue
             idle = False
 
@@ -108,7 +118,7 @@ def run(workers, once=False):
 
             if time.time() - last_report >= PROGRESS_EVERY:
                 say(f"{done} posts done, {comments} comments, {failed} failed attempts, "
-                    f"{author_db.queue_size()} waiting")
+                    f"{author_db.queue_size() + len(buffer)} waiting")
                 last_report = time.time()
 
             if fails_in_a_row >= FAILS_IN_A_ROW:
@@ -117,9 +127,9 @@ def run(workers, once=False):
                 time.sleep(FAIL_PAUSE)
                 fails_in_a_row = 0
         except Exception as e:
-            say(f"error: {e} - retrying in {IDLE_SLEEP}s")
+            say(f"error: {e} - retrying in {ERROR_SLEEP}s")
             run_log.log(traceback.format_exc())
-            time.sleep(IDLE_SLEEP)
+            time.sleep(ERROR_SLEEP)
 
     pool.shutdown()
     say(f"finished: {done} posts done, {comments} comments, "

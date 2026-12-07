@@ -109,7 +109,7 @@ GUI "Fetch Posts" -> post_fetcher.run
   waves of 3 sources -> one insert (status 0) -> THEN feed cursors saved
   30-60s per wave; 2-3 min after >=10 sources; 3-5 min between rounds; no backlog limit
 python comment_fetcher.py
-  claims pending (-> 1), 30 workers, save_post_result = authors + source links
+  claims 100 pending at a time (-> 1) into memory, 30 workers; >=10s between claims, 60s when empty, save_post_result = authors + source links
   + status 2 in ONE transaction (never double counts)
   error or no post data in the reply -> back of queue; 3 attempts -> 3 (failed)
   on start: all status 1 -> 0 (why only one copy may run)
