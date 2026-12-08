@@ -68,23 +68,4 @@
     </tbody>
   </table>
 </section>
-
-<section class="card">
-  <div class="card-head"><h2>By day checked</h2><span class="muted">all brands &middot; the first day includes everything collected before</span></div>
-  <table class="table">
-    <thead><tr><th>Day</th><th class="num">Checked</th><th class="num">Matches</th><th class="num">Rate</th></tr></thead>
-    <tbody>
-      {% for day, n, hits in days %}
-      <tr>
-        <td>{{ day|fmt_date }}</td>
-        <td class="num">{{ n|fmt_num }}</td>
-        <td class="num strong">{{ hits|fmt_num }}</td>
-        <td class="num">{{ rate(hits, n) }}</td>
-      </tr>
-      {% else %}
-      <tr><td colspan="4" class="empty">Nothing yet.</td></tr>
-      {% endfor %}
-    </tbody>
-  </table>
-</section>
 {% endblock %}

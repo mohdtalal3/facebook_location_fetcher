@@ -192,7 +192,7 @@ def matches():
     return render_template(
         "matches.html", active="matches", checked=checked, matched=matched,
         waiting=db.match_waiting(), per_brand=per_brand,
-        sources=db.match_sources(brand or None), days=db.match_days(),
+        sources=db.match_sources(brand or None),
         state=matcher.state)
 
 

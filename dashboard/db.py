@@ -237,12 +237,6 @@ def match_totals():
     return _q("SELECT COALESCE(SUM(checked), 0), COALESCE(SUM(matched), 0) FROM match_log")[0]
 
 
-def match_days(limit=30):
-    """[(day, checked, matched)] newest first, all brands."""
-    return _q("SELECT LEFT(run_at, 10) AS day, SUM(checked), SUM(matched) FROM match_log "
-              "GROUP BY day ORDER BY day DESC LIMIT %s", (limit,))
-
-
 def match_waiting():
     """Numeric profiles not checked yet (served by idx_authors_unchecked)."""
     return _q("SELECT COUNT(*) FROM authors "
