@@ -188,6 +188,8 @@ a.brand-tag:hover { border-color: #c9d2de; color: var(--ink); }
 .btn-ghost { background: var(--surface); border-color: var(--line); color: var(--ink-2); }
 .btn-ghost:hover { border-color: #c9d2de; color: var(--ink); }
 .btn-block { width: 100%; }
+.btn[hidden] { display: none; }  /* .btn's display would override hidden */
+.btn.is-disabled { opacity: .55; cursor: not-allowed; pointer-events: none; }
 
 input[type="search"], input[type="password"], select {
   appearance: none;

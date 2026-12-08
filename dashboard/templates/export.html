@@ -35,10 +35,10 @@
 </section>
 
 <section class="card export-card" id="export-progress" hidden>
-  <div class="card-head"><h2 id="export-title">Preparing export&hellip;</h2></div>
+  <div class="card-head"><h2 id="export-title">Processing export&hellip;</h2></div>
   <div class="meter"><div class="meter-fill" id="export-bar" style="width: 0%"></div></div>
   <p class="muted small" id="export-text">Starting&hellip;</p>
-  <a class="btn btn-primary" id="export-download" href="#" hidden>Download</a>
+  <a class="btn btn-primary is-disabled" id="export-download" aria-disabled="true" hidden>Processing&hellip;</a>
 </section>
 
 <section class="card">
@@ -63,6 +63,14 @@
   var dl = document.getElementById('export-download');
   var timer = null;
   function fmt(n) { return Number(n).toLocaleString(); }
+  // greyed out "Processing" until the file is ready; only then it downloads
+  function button(url) {
+    dl.hidden = false;
+    dl.textContent = url ? 'Download' : 'Processing\u2026';
+    dl.classList.toggle('is-disabled', !url);
+    dl.setAttribute('aria-disabled', url ? 'false' : 'true');
+    if (url) { dl.href = url; } else { dl.removeAttribute('href'); }
+  }
   function store(id) { try { id ? sessionStorage.setItem('exportJob', id) : sessionStorage.removeItem('exportJob'); } catch (e) {} }
 
   function poll(id) {
@@ -72,6 +80,8 @@
         if (j.status === 'missing') { store(null); panel.hidden = true; return; }
         var pct = j.total ? Math.min(99, Math.floor(100 * j.done / j.total)) : 0;
         if (j.status === 'running') {
+          title.textContent = 'Processing export\u2026';
+          button(null);
           bar.style.width = pct + '%';
           text.textContent = fmt(j.done) + ' / ' + fmt(j.total) + ' rows (' + pct + '%)';
           timer = setTimeout(function () { poll(id); }, 5000);
@@ -79,10 +89,11 @@
           bar.style.width = '100%';
           title.textContent = 'Export ready';
           text.textContent = fmt(j.total) + ' rows prepared.';
-          dl.href = j.url; dl.hidden = false;
+          button(j.url);
           store(null);
         } else {
           title.textContent = 'Export failed';
+          dl.hidden = true;
           text.textContent = j.error || 'Something went wrong - please try again.';
           store(null);
         }
@@ -92,14 +103,14 @@
 
   function start(brand) {
     clearTimeout(timer);
-    panel.hidden = false; dl.hidden = true;
-    title.textContent = 'Preparing export\u2026';
+    panel.hidden = false; button(null);
+    title.textContent = 'Processing export\u2026';
     bar.style.width = '0%'; text.textContent = 'Starting\u2026';
     var body = new URLSearchParams({brand: brand});
     fetch('{{ url_for("export_start") }}', {method: 'POST', body: body})
       .then(function (r) { return r.json(); })
       .then(function (j) {
-        if (j.error) { title.textContent = 'Export failed'; text.textContent = j.error; return; }
+        if (j.error) { dl.hidden = true; title.textContent = 'Export failed'; text.textContent = j.error; return; }
         store(j.id); poll(j.id);
       });
   }
@@ -113,7 +124,7 @@
     });
   });
 
-  try { var saved = sessionStorage.getItem('exportJob'); if (saved) { panel.hidden = false; poll(saved); } } catch (e) {}
+  try { var saved = sessionStorage.getItem('exportJob'); if (saved) { panel.hidden = false; button(null); poll(saved); } } catch (e) {}
 })();
 </script>
 {% endblock %}
