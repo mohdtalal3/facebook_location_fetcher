@@ -235,9 +235,3 @@ def match_sources(brand=None):
 def match_totals():
     """(checked, matched) over all authors, each counted once."""
     return _q("SELECT COALESCE(SUM(checked), 0), COALESCE(SUM(matched), 0) FROM match_log")[0]
-
-
-def match_waiting():
-    """Numeric profiles not checked yet (served by idx_authors_unchecked)."""
-    return _q("SELECT COUNT(*) FROM authors "
-              "WHERE matched IS NULL AND LEFT(user_id, 5) <> 'pfbid'")[0][0]

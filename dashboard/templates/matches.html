@@ -5,8 +5,7 @@
 <header class="page-head">
   <div>
     <h1>Matches{% if nav_brand %} &middot; {{ nav_brand|capitalize }}{% endif %}</h1>
-    <p class="sub">Numeric profiles found on the client's UID list. New profiles are checked every 30 minutes;
-      brand and source tables can lag by another 30.{% if state.last_run %} Last check: {{ state.last_run }}.{% endif %}</p>
+    <p class="sub">Numeric profiles found on the client's UID list. New profiles are checked every 30 minutes.{% if state.last_run %} Last check: {{ state.last_run }}.{% endif %}</p>
   </div>
 </header>
 
@@ -22,11 +21,6 @@
     <span class="stat-label">Match rate</span>
     <span class="stat-value">{{ rate(matched, checked) }}</span>
     <span class="stat-hint">of {{ checked|fmt_num }} profiles checked</span>
-  </div>
-  <div class="card stat">
-    <span class="stat-label">Waiting</span>
-    <span class="stat-value">{{ waiting|fmt_num }}</span>
-    <span class="stat-hint">numeric profiles not checked yet &middot; all brands</span>
   </div>
 </section>
 
