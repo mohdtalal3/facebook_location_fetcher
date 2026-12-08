@@ -241,6 +241,14 @@ python migrate_to_supabase.py fb_authors.db   one-time SQLite migration
 - ads_power_filler.py: built, needs live testing on the AdsPower VM (--id test)
 - Server DB was emptied by user request — fresh start for branded scraping
 - Migration HAS since run: 35.8k authors + 14 sources live in Supabase
+- Client UID matching (Dec 2026): list = fb_matched_uids.txt in the project
+  root of the DASHBOARD server (or MATCH_FILE in .env), git-ignored, personal
+  data. dashboard/matcher.py runs inside app.py every 30 min, reads only
+  unchecked numeric IDs and sets authors.matched (NULL = unchecked); runs are
+  logged in match_log. brand_summary/source_summary carry checked + matched
+  (pg_cron). Columns come from setup_cron.py, NOT schema.sql: run it once
+  after changes. New list: `python3 matcher.py --recheck`. This is the only
+  thing the dashboard writes. Page: /matches.
 - Client dashboard: dashboard/ folder (Flask, read-only, password-gated).
   Run `python3 app.py` there → localhost:5001. Reuses author_db but skips
   schema init (its ALTER TABLE locks stall against live scraper writes)

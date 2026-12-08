@@ -1,7 +1,8 @@
-"""Read-only queries for the client dashboard.
+"""Queries for the client dashboard.
 
 Reuses the scraper's author_db layer (same .env, same auto-healing
-connection) - the dashboard never writes to the database.
+connection). The only thing the dashboard writes is the list matching
+(matcher.py); everything here only reads.
 """
 import os
 import sys
@@ -13,7 +14,7 @@ if PARENT_DIR not in sys.path:
 
 import author_db  # noqa: E402
 
-# The dashboard is read-only and never applies DDL. author_db re-runs
+# The dashboard never applies DDL (setup_cron.py does, run by hand). author_db re-runs
 # schema.sql on every reconnect, and its ALTER TABLE statements take an
 # ACCESS EXCLUSIVE lock on authors - against live scraper writes that
 # stalls every query on the table. Skip schema init in this process.
@@ -214,3 +215,35 @@ def export_counts(brands):
     """{brand: export rows} for the Export page - one cheap summary read."""
     got = dict(_q("SELECT brand, done + no_location FROM brand_summary"))
     return {b: got.get(b, 0) for b in brands}
+
+
+def match_brands():
+    """Per-brand match counts from brand_summary."""
+    rows = _q("SELECT brand, numeric_ids, checked, matched FROM brand_summary "
+              "ORDER BY matched DESC")
+    return [{"brand": r[0], "numeric_ids": r[1], "checked": r[2], "matched": r[3]}
+            for r in rows]
+
+
+def match_sources(brand=None):
+    """Sources ranked by matches, from source_summary."""
+    rows = _q("SELECT url, brand, checked, matched FROM source_summary "
+              "WHERE checked > 0 ORDER BY matched DESC, checked")
+    return [r for r in rows if not brand or (r[1] or "").lower() == brand]
+
+
+def match_totals():
+    """(checked, matched) over all authors, each counted once."""
+    return _q("SELECT COALESCE(SUM(checked), 0), COALESCE(SUM(matched), 0) FROM match_log")[0]
+
+
+def match_days(limit=30):
+    """[(day, checked, matched)] newest first, all brands."""
+    return _q("SELECT LEFT(run_at, 10) AS day, SUM(checked), SUM(matched) FROM match_log "
+              "GROUP BY day ORDER BY day DESC LIMIT %s", (limit,))
+
+
+def match_waiting():
+    """Numeric profiles not checked yet (served by idx_authors_unchecked)."""
+    return _q("SELECT COUNT(*) FROM authors "
+              "WHERE matched IS NULL AND LEFT(user_id, 5) <> 'pfbid'")[0][0]

@@ -1,8 +1,8 @@
 """Client-facing dashboard for the Facebook author database.
 
-Read-only Flask app on top of the central Supabase database.
-Scraping logic lives outside this folder - the dashboard only
-serves stats and CSV exports.
+Flask app on top of the central Supabase database. Scraping logic lives
+outside this folder - the dashboard serves stats and CSV exports, and
+matches authors against the client's UID list (matcher.py).
 
 Run:
     python3 app.py            (http://localhost:5001)
@@ -33,6 +33,7 @@ from dotenv import load_dotenv  # noqa: E402
 load_dotenv(os.path.join(PARENT_DIR, ".env"))
 
 import db  # noqa: E402
+import matcher  # noqa: E402
 
 app = Flask(__name__)
 app.config["SEND_FILE_MAX_AGE_DEFAULT"] = 0
@@ -175,6 +176,24 @@ def authors():
         pages=pages, search=search, gender=gender,
         location=location, genders=db.gender_options(brand or None),
     )
+
+
+@app.route("/matches")
+@login_required
+def matches():
+    brands, brand = brand_ctx()
+    per_brand = db.match_brands()
+    if brand:
+        per_brand = [b for b in per_brand if b["brand"] == brand]
+        checked = sum(b["checked"] for b in per_brand)
+        matched = sum(b["matched"] for b in per_brand)
+    else:
+        checked, matched = db.match_totals()
+    return render_template(
+        "matches.html", active="matches", checked=checked, matched=matched,
+        waiting=db.match_waiting(), per_brand=per_brand,
+        sources=db.match_sources(brand or None), days=db.match_days(),
+        state=matcher.state)
 
 
 @app.route("/export", methods=["GET", "POST"])
@@ -402,4 +421,5 @@ def export_download(jid):
 
 
 if __name__ == "__main__":
+    matcher.start()  # checks new profiles now, then every 30 minutes
     app.run(host="0.0.0.0", port=int(os.getenv("DASHBOARD_PORT", "5010")), debug=False)

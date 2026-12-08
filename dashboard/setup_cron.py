@@ -34,8 +34,6 @@ ALTER TABLE brand_summary ADD COLUMN IF NOT EXISTS pfbid_failed INTEGER NOT NULL
 ALTER TABLE brand_summary ADD COLUMN IF NOT EXISTS numeric_ids INTEGER NOT NULL DEFAULT 0;
 ALTER TABLE brand_summary DROP COLUMN IF EXISTS exportable;
 ALTER TABLE brand_summary DROP COLUMN IF EXISTS located;
-ALTER TABLE source_summary ADD COLUMN IF NOT EXISTS url TEXT;
-
 CREATE TABLE IF NOT EXISTS source_summary (
     source_id    TEXT PRIMARY KEY,
     name         TEXT,
@@ -45,6 +43,21 @@ CREATE TABLE IF NOT EXISTS source_summary (
     authors      INTEGER NOT NULL DEFAULT 0,
     refreshed_at TEXT
 );
+ALTER TABLE source_summary ADD COLUMN IF NOT EXISTS url TEXT;
+
+-- client UID list matching (matcher.py): NULL = not checked yet
+ALTER TABLE authors ADD COLUMN IF NOT EXISTS matched BOOLEAN;
+CREATE INDEX IF NOT EXISTS idx_authors_unchecked ON authors (user_id)
+    WHERE matched IS NULL AND LEFT(user_id, 5) <> 'pfbid';
+CREATE TABLE IF NOT EXISTS match_log (
+    run_at  TEXT NOT NULL,
+    checked INTEGER NOT NULL,
+    matched INTEGER NOT NULL
+);
+ALTER TABLE brand_summary ADD COLUMN IF NOT EXISTS checked INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE brand_summary ADD COLUMN IF NOT EXISTS matched INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE source_summary ADD COLUMN IF NOT EXISTS checked INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE source_summary ADD COLUMN IF NOT EXISTS matched INTEGER NOT NULL DEFAULT 0;
 
 CREATE OR REPLACE FUNCTION refresh_brand_summary()
 RETURNS void LANGUAGE plpgsql
@@ -56,20 +69,24 @@ BEGIN
     SET LOCAL statement_timeout = '10min';
 
     DELETE FROM source_summary;
-    INSERT INTO source_summary (source_id, name, url, type, brand, authors, refreshed_at)
+    INSERT INTO source_summary (source_id, name, url, type, brand, authors, refreshed_at,
+                                checked, matched)
     SELECT s.source_id, s.name,
            COALESCE(NULLIF(s.url, ''), CASE WHEN s.type = 'group'
                THEN 'https://www.facebook.com/groups/' || s.source_id
                ELSE 'https://www.facebook.com/' || s.source_id END),
            s.type, s.brand, COUNT(a.user_id),
-           to_char(now(), 'YYYY-MM-DD"T"HH24:MI:SS')
+           to_char(now(), 'YYYY-MM-DD"T"HH24:MI:SS'),
+           COUNT(au.matched), COUNT(*) FILTER (WHERE au.matched)
     FROM sources s
     LEFT JOIN author_sources a ON a.source_id = s.source_id
+    LEFT JOIN authors au ON au.user_id = a.user_id
     GROUP BY s.source_id, s.name, s.type, s.brand;
 
     DELETE FROM brand_summary;
     INSERT INTO brand_summary
-        (brand, authors, done, pending, no_location, pfbid_failed, numeric_ids, sources, comments, refreshed_at)
+        (brand, authors, done, pending, no_location, pfbid_failed, numeric_ids, sources, comments, refreshed_at,
+         checked, matched)
     SELECT b.brand, COUNT(*),
            COUNT(*) FILTER (WHERE au.status = 'done'),
            COUNT(*) FILTER (WHERE au.status = 'pending'),
@@ -78,7 +95,8 @@ BEGIN
            COUNT(*) FILTER (WHERE au.user_id NOT LIKE 'pfbid%'),
            (SELECT COUNT(*) FROM sources s2 WHERE LOWER(s2.brand) = b.brand),
            COALESCE(SUM(au.comment_count), 0),
-           to_char(now(), 'YYYY-MM-DD"T"HH24:MI:SS')
+           to_char(now(), 'YYYY-MM-DD"T"HH24:MI:SS'),
+           COUNT(au.matched), COUNT(*) FILTER (WHERE au.matched)
     FROM authors au
     JOIN (
         SELECT DISTINCT x.user_id, LOWER(s.brand) AS brand

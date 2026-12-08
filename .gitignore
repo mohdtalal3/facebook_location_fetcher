@@ -61,3 +61,6 @@ exports/
 cursors_merged.json
 aldi.txt
 tj.json
+
+# client UID list (personal data)
+fb_matched_uid*
