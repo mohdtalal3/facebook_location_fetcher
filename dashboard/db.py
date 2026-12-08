@@ -96,22 +96,21 @@ SRC_URL_SQL = ("COALESCE(NULLIF(s.url, ''), CASE WHEN s.type = 'group' "
 
 
 def export_count(brand=None):
-    """Rows the export will contain (numeric-ID authors, status not pending)."""
+    """Rows the export will contain (all numeric-ID authors, any status)."""
     if brand:
         return brand_export_count(brand)
-    return _q("SELECT COUNT(*) FROM authors a WHERE LEFT(a.user_id, 5) <> 'pfbid' "
-              "AND a.status <> 'pending'")[0][0]
+    return _q("SELECT COUNT(*) FROM authors a WHERE LEFT(a.user_id, 5) <> 'pfbid'")[0][0]
 
 
 def export_chunks(brand=None, chunk=10000):
     """Export population in pages, so 500k+ rows never sit in memory:
-    numeric-ID authors with any status except pending, ordered by
+    all numeric-ID authors (pending included, no pfbids), ordered by
     comment_count DESC, user_id. Keyset pagination (no OFFSET scans).
     Yields (rows, sources_map, brands_map) per page; source URLs are
     fetched only for the user_ids on that page."""
     last = None  # (comment_count, user_id) of the previous page
     while True:
-        where = ["LEFT(a.user_id, 5) <> 'pfbid'", "a.status <> 'pending'"]
+        where = ["LEFT(a.user_id, 5) <> 'pfbid'"]
         params = []
         if brand:
             where.append("a.user_id IN (SELECT x.user_id FROM author_sources x "
@@ -149,16 +148,14 @@ def export_chunks(brand=None, chunk=10000):
 
 
 def brand_export_count(brand):
-    """Export row count for a brand: done + no_location, from brand_summary
-    (numeric IDs with any status except pending; pfbid_failed are never
-    numeric, so they are not part of it)."""
-    rows = _q("SELECT done + no_location FROM brand_summary WHERE brand = %s", (brand,))
+    """Export row count for a brand (all its numeric IDs), from brand_summary."""
+    rows = _q("SELECT numeric_ids FROM brand_summary WHERE brand = %s", (brand,))
     return rows[0][0] if rows else 0
 
 
 def export_counts(brands):
     """{brand: export rows} for the Export page - one cheap summary read."""
-    got = dict(_q("SELECT brand, done + no_location FROM brand_summary"))
+    got = dict(_q("SELECT brand, numeric_ids FROM brand_summary"))
     return {b: got.get(b, 0) for b in brands}
 
 
