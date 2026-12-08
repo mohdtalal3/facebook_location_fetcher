@@ -254,7 +254,7 @@ python migrate_to_supabase.py fb_authors.db   one-time SQLite migration
   schema init (its ALTER TABLE locks stall against live scraper writes)
   and commits after every SELECT (no idle-in-transaction sessions).
   Brand-first flow: login → /select-brand → session['brand'] scopes every
-  page (Overview stats, Authors, Exports). Overview reads ONLY the
+  page (Overview stats, Matches, Exports). Overview reads ONLY the
   brand_summary + source_summary tables, refreshed solely by pg_cron
   every 30 min. Page loads never scan authors/author_sources.
   Top locations card removed (noisy extraction output, user request)

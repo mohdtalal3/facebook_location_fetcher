@@ -90,61 +90,6 @@ def new_authors(days, brand=None):
     return _q(sql, params)[0][0]
 
 
-def search_authors(search=None, brand=None, gender=None, location=None,
-                   page=1, per_page=50):
-    """Numeric-ID authors whose status is not pending (same population as the CSV export)."""
-    # LEFT(user_id,5) instead of LIKE 'pfbid%': a literal % breaks psycopg2
-    # interpolation when params are passed (author_db gotcha #19)
-    where = ["LEFT(a.user_id, 5) <> 'pfbid'", "a.status <> 'pending'"]
-    params = []
-    if search:
-        where.append("(a.first_name ILIKE %s OR a.last_name ILIKE %s "
-                     "OR a.user_id ILIKE %s OR a.location ILIKE %s)")
-        like = f"%{search}%"
-        params += [like, like, like, like]
-    if brand:
-        where.append("a.user_id IN (SELECT x.user_id FROM author_sources x "
-                     "JOIN sources s ON s.source_id = x.source_id "
-                     "WHERE LOWER(s.brand) = %s)")
-        params.append(brand)
-    if gender:
-        where.append("a.gender = %s")
-        params.append(gender)
-    if location == "with":
-        where.append("a.location <> ''")
-    elif location == "without":
-        where.append("a.location = ''")
-
-    clause = " AND ".join(where)
-    total = _q(f"SELECT COUNT(*) FROM authors a WHERE {clause}", params)[0][0]
-    rows = _q(
-        f"""
-        SELECT a.user_id, a.first_name, a.last_name, a.gender, a.location,
-               a.last_comment_date, a.comment_count,
-               (SELECT array_agg(DISTINCT COALESCE(NULLIF(s.url, ''), CASE WHEN s.type = 'group' THEN 'https://www.facebook.com/groups/' || s.source_id ELSE 'https://www.facebook.com/' || s.source_id END))
-                FROM author_sources x JOIN sources s ON s.source_id = x.source_id
-                WHERE x.user_id = a.user_id) AS sources
-        FROM authors a
-        WHERE {clause}
-        ORDER BY a.comment_count DESC, a.user_id
-        LIMIT %s OFFSET %s
-        """,
-        params + [per_page, (page - 1) * per_page],
-    )
-    return rows, total
-
-
-def gender_options(brand=None):
-    sql = ("SELECT DISTINCT gender FROM authors WHERE gender IS NOT NULL AND gender <> ''")
-    params = []
-    if brand:
-        sql += (" AND user_id IN (SELECT x.user_id FROM author_sources x "
-                "JOIN sources s ON s.source_id = x.source_id WHERE LOWER(s.brand) = %s)")
-        params.append(brand)
-    sql += " ORDER BY gender"
-    return [r[0] for r in _q(sql, params)]
-
-
 SRC_URL_SQL = ("COALESCE(NULLIF(s.url, ''), CASE WHEN s.type = 'group' "
                "THEN 'https://www.facebook.com/groups/' || s.source_id "
                "ELSE 'https://www.facebook.com/' || s.source_id END)")

@@ -19,7 +19,7 @@ import threading
 import time
 import uuid
 import zipfile
-from datetime import date, datetime
+from datetime import date
 from functools import wraps
 
 from flask import (Flask, Response, flash, jsonify, send_file, redirect, render_template,
@@ -106,20 +106,10 @@ def logout():
     return redirect(url_for("login"))
 
 
-def fmt_date(value):
-    if not value:
-        return "-"
-    try:
-        return datetime.fromisoformat(value).strftime("%d %b %Y")
-    except ValueError:
-        return value
-
-
 def fmt_num(value):
     return f"{value:,}"
 
 
-app.jinja_env.filters["fmt_date"] = fmt_date
 app.jinja_env.filters["fmt_num"] = fmt_num
 
 
@@ -150,31 +140,6 @@ def overview():
     return render_template(
         "overview.html", active="overview", stats=stats, coverage=coverage,
         per_brand=per_brand, sources=db.recent_sources(brand=brand or None),
-    )
-
-
-@app.route("/authors")
-@login_required
-def authors():
-    brands, brand = brand_ctx()
-    search = request.args.get("q", "").strip()
-    gender = request.args.get("gender", "").strip()
-    location = request.args.get("location", "").strip()
-    if location not in ("with", "without"):
-        location = ""
-    try:
-        page = max(1, int(request.args.get("page", 1)))
-    except ValueError:
-        page = 1
-    per_page = 50
-    rows, total = db.search_authors(
-        search or None, brand or None, gender or None, location or None,
-        page, per_page)
-    pages = max(1, (total + per_page - 1) // per_page)
-    return render_template(
-        "authors.html", active="authors", rows=rows, total=total, page=page,
-        pages=pages, search=search, gender=gender,
-        location=location, genders=db.gender_options(brand or None),
     )
 
 
