@@ -21,6 +21,7 @@ Run automatically as a daemon thread from the GUI/CLI, or standalone:
     python3 location_filler.py          # continuous
     python3 location_filler.py --once   # single pass
 """
+import random
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
@@ -29,7 +30,9 @@ from fb_location import LoginWall, get_location_mobile
 import author_db
 import run_log
 
-FILL_WORKERS = 5       # parallel lookups within a pass
+FILL_WORKERS = 10      # parallel lookups
+BATCH_SIZE = 50        # profiles per batch
+BATCH_PAUSE = (10, 20) # seconds to wait after each batch
 PASS_INTERVAL = 20     # seconds between passes
 
 _stop = threading.Event()
@@ -57,7 +60,11 @@ def fill_pending():
         return 0
     run_log.log(f"🧰 Location filler: {len(numerics)} numeric row(s) pending")
     with ThreadPoolExecutor(max_workers=FILL_WORKERS) as pool:
-        list(pool.map(_fill_numeric, numerics))
+        for i in range(0, len(numerics), BATCH_SIZE):
+            list(pool.map(_fill_numeric, numerics[i:i + BATCH_SIZE]))
+            if i + BATCH_SIZE < len(numerics):
+                if _stop.wait(random.uniform(*BATCH_PAUSE)):
+                    break  # stopped during the pause
     return len(numerics)
 
 
