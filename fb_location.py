@@ -297,6 +297,45 @@ def get_location_about(user_id: str, cookies: dict | None = None) -> dict:
     return {"id": user_id, "status": "ok", **fields}
 
 
+_NOT_PROFILE = {"login", "checkpoint", "recover", "help", "policies", "privacy",
+                "watch", "groups", "pages", "marketplace", "gaming", "reel", "share"}
+_TAB_SUFFIX = re.compile(r'/(about\w*|friends\w*|photos\w*|videos|posts|mentions|reels|following)$')
+
+
+def norm_profile_url(u):
+    """Clean a URL the browser landed on into a plain profile link
+    (https://www.facebook.com/tammykolden), or None if it is not a
+    profile (login wall, pfbid, generic page)."""
+    if not u:
+        return None
+    u = re.sub(r'^view-source:', '', u.strip()).replace("\\/", "/")
+    m = re.match(r'https?://(?:www\.|m\.|web\.|mbasic\.)?facebook\.com(/[^?#]*)?(?:\?([^#]*))?', u)
+    if not m:
+        return None
+    path = (m.group(1) or "").rstrip("/")
+    query = m.group(2) or ""
+    path = _TAB_SUFFIX.sub("", path)
+    if path == "/profile.php":
+        pid = re.search(r'(?:^|&)id=(\d+)', query)
+        return f"https://www.facebook.com/profile.php?id={pid.group(1)}" if pid else None
+    if not path or "pfbid" in path:
+        return None
+    if path.lstrip("/").split("/")[0] in _NOT_PROFILE:
+        return None
+    return "https://www.facebook.com" + path
+
+
+_CANONICAL_RE = re.compile(r'<link rel="canonical" href="([^"]+)"')
+
+
+def profile_url_from_html(html):
+    """The profile's own link from a page's canonical tag, e.g.
+    https://www.facebook.com/tammykolden (or profile.php?id=... when the
+    profile has no username). None if the page names no profile."""
+    m = _CANONICAL_RE.search(html)
+    return norm_profile_url(m.group(1).replace("&amp;", "&")) if m else None
+
+
 class LoginWall(Exception):
     """Facebook sent a logged-out visitor to the login page: this profile
     can only be read logged in (the AdsPower filler does that)."""
@@ -304,17 +343,16 @@ class LoginWall(Exception):
 
 def get_location_mobile(user_id: str) -> dict:
     """Numeric-ID lookup with ONE request: the mobile profile page.
-    Raises LoginWall if it redirects to the login page, ValueError if the
-    page loaded but shows no location. (On 40 sampled profiles the desktop
+    Returns {"id", "profile_url", ...location fields}; the location fields are
+    missing when the page loaded but shows none. Raises LoginWall if the
+    request is sent to the login page. (On 40 sampled profiles the desktop
     /about page never found a location the mobile page missed.)"""
     r = _mobile_get(mobile_url(user_id))
     r.raise_for_status()
     if "/login" in r.url:
         raise LoginWall(user_id)
-    fields = _extract_mobile_fields(r.text)
-    if not fields:
-        raise ValueError(f"No location fields found for {user_id!r}")
-    return {"id": user_id, "status": "ok", **fields}
+    return {"id": user_id, "profile_url": profile_url_from_html(r.text),
+            **_extract_mobile_fields(r.text)}
 
 
 def run_batch(ids: list[str], concurrency: int, output: str | None):

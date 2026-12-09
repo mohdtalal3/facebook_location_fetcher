@@ -223,12 +223,33 @@ def set_location(user_id, location):
 
 
 @_retryable
-def mark_needs_login(user_id):
-    """The logged-out lookup hit the login wall. Status stays 'pending' and
-    location becomes '' (tried): the logged-out filler (location IS NULL)
-    skips it from now on, and the AdsPower filler (location = '') picks it up."""
-    execute("UPDATE authors SET location = '', updated_at = %s WHERE user_id = %s",
-            (datetime.now().isoformat(timespec="seconds"), user_id))
+def save_lookups(rows):
+    """Save a batch of logged-out lookups in ONE transaction.
+    rows: [(user_id, outcome, location, profile_url)] where outcome is
+      "found"  -> location, status done
+      "none"   -> location '', status no_location (final)
+      "login"  -> location '', status stays 'pending': the logged-out filler
+                  (location IS NULL) skips it, the AdsPower filler
+                  (location = '') picks it up
+    A profile link is only ever added, never blanked."""
+    if not rows:
+        return
+    now = _now()
+    status = {"found": "done", "none": "no_location", "login": ""}
+    values = sorted((u, loc or "", status[o], url or "", now) for u, o, loc, url in rows)
+
+    def work(cur):
+        # lock in the same (byte) order the scrapers use, so we never deadlock
+        cur.execute("SELECT user_id FROM authors WHERE user_id = ANY(%s) "
+                    'ORDER BY user_id COLLATE "C" FOR UPDATE', ([v[0] for v in values],))
+        psycopg2.extras.execute_values(cur, """
+            UPDATE authors a SET location = v.location,
+                   status = CASE WHEN v.status = '' THEN a.status ELSE v.status END,
+                   profile_url = COALESCE(NULLIF(v.url, ''), a.profile_url),
+                   updated_at = v.now
+            FROM (VALUES %s) AS v(user_id, location, status, url, now)
+            WHERE a.user_id = v.user_id""", values)
+    _transaction(work)
 
 
 @_retryable

@@ -31,7 +31,7 @@ costco...) into ONE central database.
 | `group_post_scraper_v2.py` | Group feed pagination. `fetch_posts(limit, min_comments, batch_size, on_batch_complete, resume, max_hours, deadline, group_id)`. Null-node guards. Reels INCLUDED |
 | `post_scraper.py` | Page feed pagination. Same signature + `user_id` param |
 | `fb_location.py` | Location lookups: curl_cffi impersonation (chrome116/safari15_5), desktop /about + mobile fallback, JS-redirect following, degraded-render retries, generic keyword scan. All extraction regexes live here |
-| `location_filler.py` | Logged-out filler (Tier 1): NUMERIC authors only (pfbids are left to ads_power_filler.py), 10 workers, batches of 50 with a 10-20s pause after each, 20s between passes. Standalone: `python location_filler.py` |
+| `location_filler.py` | Logged-out filler (Tier 1): NUMERIC authors only (pfbids are left to ads_power_filler.py), 10 workers like AdsPower: each takes the next ID from a shared queue, saves 50 results in ONE transaction (author_db.save_lookups, also stores the profile link from the page's canonical tag), then pauses 10-20s; 20s between passes. Standalone: `python location_filler.py` |
 | `ads_power_filler.py` | **Logged-in browser filler (Tier 2)**: AdsPower local API → Selenium (view-source navigation) → resolves EVERYTHING logged-out couldn't. Flags: --id, --limit, --once |
 | `throttle.py` | Per-stream rate-limit pauses: feed / comments / locations (2 min, independent) |
 | `facebook_ui.py` | GUI. Saved brands + links, "Fetch Posts" (queues only, via post_fetcher). Simple Post tab |

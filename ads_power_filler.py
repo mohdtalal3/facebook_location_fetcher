@@ -39,7 +39,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import author_db
 import run_log
 from fb_location import (_extract_mobile_fields, _extract_fields,
-                         PFBID_REDIRECT_RE)
+                         PFBID_REDIRECT_RE, norm_profile_url)
 
 API_BASE = os.getenv("ADSPOWER_API_BASE", "http://local.adspower.net:50325")
 API_KEY = os.getenv("ADS_POWER", "").strip()  # your .env key (optional)
@@ -173,34 +173,6 @@ def load_pages(driver, handles, urls):
 
 # ---------------- lookups through the logged-in browser ----------------
 
-_NOT_PROFILE = {"login", "checkpoint", "recover", "help", "policies", "privacy",
-                "watch", "groups", "pages", "marketplace", "gaming", "reel", "share"}
-_TAB_SUFFIX = re.compile(r'/(about\w*|friends\w*|photos\w*|videos|posts|mentions|reels|following)$')
-
-
-def _norm_profile_url(u):
-    """Clean a URL the browser landed on into a plain profile link
-    (https://www.facebook.com/tammykolden), or None if it is not a
-    profile (login wall, pfbid, generic page)."""
-    if not u:
-        return None
-    u = re.sub(r'^view-source:', '', u.strip()).replace("\\/", "/")
-    m = re.match(r'https?://(?:www\.|m\.|web\.|mbasic\.)?facebook\.com(/[^?#]*)?(?:\?([^#]*))?', u)
-    if not m:
-        return None
-    path = (m.group(1) or "").rstrip("/")
-    query = m.group(2) or ""
-    path = _TAB_SUFFIX.sub("", path)
-    if path == "/profile.php":
-        pid = re.search(r'(?:^|&)id=(\d+)', query)
-        return f"https://www.facebook.com/profile.php?id={pid.group(1)}" if pid else None
-    if not path or "pfbid" in path:
-        return None
-    if path.lstrip("/").split("/")[0] in _NOT_PROFILE:
-        return None
-    return "https://www.facebook.com" + path
-
-
 def _parse_pfbid(html, url):
     """Logged-in www.facebook.com/<pfbid>: redirect gives the numeric id,
     the page gives the location."""
@@ -252,12 +224,12 @@ def lookup_batch(driver, handles, items):
         if kind == "pfbid":
             numeric, fields = _parse_pfbid(html, url)
             skip, wall = _wall_flags(kind, url)
-            results[i] = (kind, key, numeric, fields, _norm_profile_url(url), wall, skip)
+            results[i] = (kind, key, numeric, fields, norm_profile_url(url), wall, skip)
         else:
             # logged-in desktop /about shows the full profile - no mobile
             # fallback (empty fields -> final no_location)
             skip, wall = _wall_flags(kind, url)
-            results[i] = (kind, key, None, _extract_fields(html), _norm_profile_url(url), wall, skip)
+            results[i] = (kind, key, None, _extract_fields(html), norm_profile_url(url), wall, skip)
     return results
 
 
