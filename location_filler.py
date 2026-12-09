@@ -4,10 +4,10 @@ The scraping pipeline saves authors (counts, names, gender) WITHOUT doing
 any location lookups - that keeps scraping fast. This module runs as a
 daemon thread that constantly works through the DB:
 
-    1. pfbid-keyed rows   -> resolve to numeric id via m.facebook.com
-                             (merges the row into its numeric id, picks up
-                             the location from the same page when present)
-    2. numeric rows with location IS NULL -> desktop /about lookup
+    numeric rows with location IS NULL -> desktop /about lookup
+
+pfbid rows are NOT touched here (a logged-out lookup mostly fails on them);
+the AdsPower filler (ads_power_filler.py) resolves them logged in.
 
 Location states:
     NULL  - never attempted (filler will pick it up)
@@ -22,7 +22,7 @@ import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
 
-from fb_location import get_location_about, resolve_pfbid
+from fb_location import get_location_about
 import author_db
 import run_log
 
@@ -30,34 +30,6 @@ FILL_WORKERS = 5       # parallel lookups within a pass
 PASS_INTERVAL = 20     # seconds between passes
 
 _stop = threading.Event()
-
-
-def _resolve_pfbid_row(pfbid):
-    run_log.set_source("filler", "locations")  # route this worker's logs
-
-    # Already know this pfbid's numeric id? Merge directly, zero requests.
-    known = author_db.get_numeric_for(pfbid)
-    if known:
-        author_db.merge_author(pfbid, known)
-        run_log.log(f"🧰 Mapped {pfbid[:25]}... -> {known} (no request needed)")
-        return
-
-    # single attempt - no retries; failures are marked '' and never rechecked
-    try:
-        res = resolve_pfbid(pfbid)
-        numeric = res.get("id")
-        loc = res.get("current_city") or res.get("hometown") or ""
-        if numeric and numeric != pfbid:
-            author_db.save_mapping(pfbid, numeric)   # remember forever
-            author_db.merge_author(pfbid, numeric, loc or None)
-            extra = f" | {loc}" if loc else ""
-            run_log.log(f"🧰 Resolved {pfbid[:25]}... -> {numeric}{extra}")
-        else:
-            # page rendered but no numeric id anywhere - keep pfbid key
-            author_db.set_location(pfbid, loc)
-    except Exception:
-        author_db.set_location(pfbid, "")
-        run_log.log(f"🧰 pfbid resolve failed: {pfbid[:25]}...")
 
 
 def _fill_numeric(uid):
@@ -73,17 +45,14 @@ def _fill_numeric(uid):
 
 
 def fill_pending():
-    """One pass over everything pending. Returns number of rows handled."""
-    pfbids = author_db.authors_pending_pfbids()
+    """One pass over every numeric author without a location. Returns the count."""
     numerics = author_db.authors_pending_numeric()
-    if not pfbids and not numerics:
+    if not numerics:
         return 0
-    run_log.log(f"🧰 Location filler: {len(pfbids)} pfbid row(s), "
-                f"{len(numerics)} numeric row(s) pending")
+    run_log.log(f"🧰 Location filler: {len(numerics)} numeric row(s) pending")
     with ThreadPoolExecutor(max_workers=FILL_WORKERS) as pool:
-        list(pool.map(_resolve_pfbid_row, pfbids))
         list(pool.map(_fill_numeric, numerics))
-    return len(pfbids) + len(numerics)
+    return len(numerics)
 
 
 def start_background(interval=PASS_INTERVAL):

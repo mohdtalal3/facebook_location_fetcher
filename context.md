@@ -31,7 +31,7 @@ costco...) into ONE central database.
 | `group_post_scraper_v2.py` | Group feed pagination. `fetch_posts(limit, min_comments, batch_size, on_batch_complete, resume, max_hours, deadline, group_id)`. Null-node guards. Reels INCLUDED |
 | `post_scraper.py` | Page feed pagination. Same signature + `user_id` param |
 | `fb_location.py` | Location lookups: curl_cffi impersonation (chrome116/safari15_5), desktop /about + mobile fallback, JS-redirect following, degraded-render retries, generic keyword scan. All extraction regexes live here |
-| `location_filler.py` | Logged-out filler (Tier 1): drains pending authors, 5 workers/pass, 20s interval. Standalone: `python location_filler.py` |
+| `location_filler.py` | Logged-out filler (Tier 1): NUMERIC authors only (pfbids are left to ads_power_filler.py), 5 workers/pass, 20s interval. Standalone: `python location_filler.py` |
 | `ads_power_filler.py` | **Logged-in browser filler (Tier 2)**: AdsPower local API → Selenium (view-source navigation) → resolves EVERYTHING logged-out couldn't. Flags: --id, --limit, --once |
 | `throttle.py` | Per-stream rate-limit pauses: feed / comments / locations (2 min, independent) |
 | `facebook_ui.py` | GUI. Saved brands + links, "Fetch Posts" (queues only, via post_fetcher). Simple Post tab |
@@ -119,9 +119,9 @@ python comment_fetcher.py
 ### Location filling (two tiers)
 ```
 Tier 1: location_filler.py — logged-out, free, no account risk
-        → new pending authors (resolves the majority)
+        → pending NUMERIC authors only (pfbids are not touched)
 Tier 2: ads_power_filler.py — AdsPower + Selenium, LOGGED-IN account
-        → pfbid_failed + no_location residual (login walls Tier 1 can't pass)
+        → ALL pfbids first (pending + pfbid_failed), then numeric no_location retries
         → view-source navigation (raw HTML, no render)
         → paced: 2s + jitter per visit
 ```
