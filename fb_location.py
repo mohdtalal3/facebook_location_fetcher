@@ -297,6 +297,26 @@ def get_location_about(user_id: str, cookies: dict | None = None) -> dict:
     return {"id": user_id, "status": "ok", **fields}
 
 
+class LoginWall(Exception):
+    """Facebook sent a logged-out visitor to the login page: this profile
+    can only be read logged in (the AdsPower filler does that)."""
+
+
+def get_location_mobile(user_id: str) -> dict:
+    """Numeric-ID lookup with ONE request: the mobile profile page.
+    Raises LoginWall if it redirects to the login page, ValueError if the
+    page loaded but shows no location. (On 40 sampled profiles the desktop
+    /about page never found a location the mobile page missed.)"""
+    r = _mobile_get(mobile_url(user_id))
+    r.raise_for_status()
+    if "/login" in r.url:
+        raise LoginWall(user_id)
+    fields = _extract_mobile_fields(r.text)
+    if not fields:
+        raise ValueError(f"No location fields found for {user_id!r}")
+    return {"id": user_id, "status": "ok", **fields}
+
+
 def run_batch(ids: list[str], concurrency: int, output: str | None):
     """
     Batch mode with up to `concurrency` parallel requests.

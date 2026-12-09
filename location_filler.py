@@ -4,7 +4,10 @@ The scraping pipeline saves authors (counts, names, gender) WITHOUT doing
 any location lookups - that keeps scraping fast. This module runs as a
 daemon thread that constantly works through the DB:
 
-    numeric rows with location IS NULL -> desktop /about lookup
+    numeric rows with location IS NULL -> mobile profile page (one request)
+      found      -> done
+      login wall -> stays 'pending' for the AdsPower filler (logged in)
+      nothing    -> no_location
 
 pfbid rows are NOT touched here (a logged-out lookup mostly fails on them);
 the AdsPower filler (ads_power_filler.py) resolves them logged in.
@@ -22,7 +25,7 @@ import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
 
-from fb_location import get_location_about
+from fb_location import LoginWall, get_location_mobile
 import author_db
 import run_log
 
@@ -35,8 +38,11 @@ _stop = threading.Event()
 def _fill_numeric(uid):
     run_log.set_source("filler", "locations")  # route this worker's logs
     try:
-        res = get_location_about(uid)
+        res = get_location_mobile(uid)
         loc = res.get("current_city") or res.get("hometown") or ""
+    except LoginWall:
+        author_db.mark_needs_login(uid)
+        return
     except Exception:
         loc = ""
     author_db.set_location(uid, loc)

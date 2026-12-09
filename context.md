@@ -119,7 +119,8 @@ python comment_fetcher.py
 ### Location filling (two tiers)
 ```
 Tier 1: location_filler.py — logged-out, free, no account risk
-        → pending NUMERIC authors only (pfbids are not touched)
+        → pending NUMERIC authors only (pfbids are not touched); ONE request: the mobile
+          profile page. Login wall → status stays 'pending' + location '' (parked for Tier 2)
 Tier 2: ads_power_filler.py — AdsPower + Selenium, LOGGED-IN account
         → ALL pfbids first (pending + pfbid_failed), then numeric no_location retries
         → view-source navigation (raw HTML, no render)

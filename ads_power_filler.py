@@ -302,7 +302,8 @@ def save_result(kind, key, numeric, fields, profile_url=None):
 
 def build_work_list():
     """Everything the logged-out path couldn't finish: pfbid-keyed rows
-    (pending or failed) + numeric rows (pending or no_location)."""
+    (pending or failed), then numeric rows - those that hit the login wall
+    (status pending) first, then the no_location retries."""
     work = []
     for (uid,) in author_db.fetch_all(
             "SELECT user_id FROM authors WHERE user_id LIKE 'pfbid%' "
@@ -310,7 +311,8 @@ def build_work_list():
         work.append(("pfbid", uid))
     for (uid,) in author_db.fetch_all(
             "SELECT user_id FROM authors WHERE user_id NOT LIKE 'pfbid%' "
-            "AND (location IS NULL OR location = '') ORDER BY comment_count DESC"):
+            "AND (location IS NULL OR location = '') "
+            "ORDER BY (status = 'pending') DESC, comment_count DESC"):
         work.append(("numeric", uid))
     return work
 

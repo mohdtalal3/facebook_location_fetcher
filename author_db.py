@@ -223,6 +223,15 @@ def set_location(user_id, location):
 
 
 @_retryable
+def mark_needs_login(user_id):
+    """The logged-out lookup hit the login wall. Status stays 'pending' and
+    location becomes '' (tried): the logged-out filler (location IS NULL)
+    skips it from now on, and the AdsPower filler (location = '') picks it up."""
+    execute("UPDATE authors SET location = '', updated_at = %s WHERE user_id = %s",
+            (datetime.now().isoformat(timespec="seconds"), user_id))
+
+
+@_retryable
 def set_profile_url(user_id, profile_url):
     """Store the profile link Facebook resolved to (e.g. facebook.com/tammykolden).
     Never overwrites an existing url with an empty one."""
