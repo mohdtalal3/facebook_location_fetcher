@@ -260,3 +260,13 @@ python migrate_to_supabase.py fb_authors.db   one-time SQLite migration
   brand_summary + source_summary tables, refreshed solely by pg_cron
   every 30 min. Page loads never scan authors/author_sources.
   Top locations card removed (noisy extraction output, user request)
+
+## Cookie filler (fb_location_filler_cookie.py)
+
+Logged-in filler without a browser. Accounts in fb_accounts.txt (git-ignored),
+one per line `proxy | cookie`; one worker per account; an account without a
+proxy is skipped. Queue: pfbid pending first, then login-wall numerics
+(status pending). One request per profile: the www profile page, location read
+from the "Personal details" rows (feature_surface current_city / hometown);
+/about no longer carries them. Saves with the AdsPower filler's rules. A page
+not served as the account (dead cookie) stops that account and saves nothing.

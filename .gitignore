@@ -65,3 +65,8 @@ tj.json
 # client UID list (personal data)
 fb_matched_uid*
 fb_email_uid*
+
+# Facebook account cookies + proxies, and lookup outputs
+fb_accounts*.txt
+fb_cookie_out.jsonl
+resolve_out.jsonl
