@@ -5,7 +5,7 @@
 <header class="page-head">
   <div>
     <h1>Matches{% if nav_brand %} &middot; {{ nav_brand|capitalize }}{% endif %}</h1>
-    <p class="sub">Numeric profiles found on the client's UID list. New profiles are checked every 30 minutes.{% if state.last_run %} Last check: {{ state.last_run }}.{% endif %}</p>
+    <p class="sub">Numeric profiles found on the client's UID lists (01 and 02; every 02 profile is also on 01). New profiles are checked every 30 minutes.{% if state.last_run %} Last check: {{ state.last_run }}.{% endif %}</p>
   </div>
 </header>
 
@@ -13,21 +13,21 @@
 
 <section class="stat-grid">
   <div class="card stat">
-    <span class="stat-label">Matches</span>
+    <span class="stat-label">Matches &middot; 01</span>
     <span class="stat-value">{{ matched|fmt_num }}</span>
-    <span class="stat-hint">profiles on the list</span>
+    <span class="stat-hint">hit rate {{ rate(matched, checked) }} of {{ checked|fmt_num }} checked</span>
   </div>
   <div class="card stat">
-    <span class="stat-label">Match rate</span>
-    <span class="stat-value">{{ rate(matched, checked) }}</span>
-    <span class="stat-hint">of {{ checked|fmt_num }} profiles checked</span>
+    <span class="stat-label">Matches &middot; 02</span>
+    <span class="stat-value">{{ matched2|fmt_num }}</span>
+    <span class="stat-hint">hit rate {{ rate(matched2, checked) }} of {{ checked|fmt_num }} checked</span>
   </div>
 </section>
 
 <section class="card">
   <div class="card-head"><h2>By brand</h2><span class="muted">a profile can count in more than one brand</span></div>
   <table class="table">
-    <thead><tr><th>Brand</th><th class="num">Checked</th><th class="num">Matches</th><th class="num">Rate</th></tr></thead>
+    <thead><tr><th>Brand</th><th class="num">Checked</th><th class="num">01</th><th class="num">Rate 01</th><th class="num">02</th><th class="num">Rate 02</th></tr></thead>
     <tbody>
       {% for b in per_brand %}
       <tr>
@@ -35,29 +35,33 @@
         <td class="num">{{ b.checked|fmt_num }}</td>
         <td class="num strong">{{ b.matched|fmt_num }}</td>
         <td class="num">{{ rate(b.matched, b.checked) }}</td>
+        <td class="num strong">{{ b.matched2|fmt_num }}</td>
+        <td class="num">{{ rate(b.matched2, b.checked) }}</td>
       </tr>
       {% else %}
-      <tr><td colspan="4" class="empty">Nothing yet.</td></tr>
+      <tr><td colspan="6" class="empty">Nothing yet.</td></tr>
       {% endfor %}
     </tbody>
   </table>
 </section>
 
 <section class="card">
-  <div class="card-head"><h2>Groups &amp; pages</h2><span class="muted">most matches first</span></div>
+  <div class="card-head"><h2>Groups &amp; pages</h2><span class="muted">most 01 matches first</span></div>
   <table class="table">
-    <thead><tr><th>Source URL</th><th>Brand</th><th class="num">Checked</th><th class="num">Matches</th><th class="num">Rate</th></tr></thead>
+    <thead><tr><th>Source URL</th><th>Brand</th><th class="num">Checked</th><th class="num">01</th><th class="num">Rate 01</th><th class="num">02</th><th class="num">Rate 02</th></tr></thead>
     <tbody>
-      {% for url, sbrand, n, hits in sources %}
+      {% for url, sbrand, n, hits, hits2 in sources %}
       <tr>
         <td class="strong url-cell"><a href="{{ url }}" target="_blank" rel="noopener">{{ url|replace("https://www.facebook.com/", "") }}</a></td>
         <td>{% if sbrand %}<span class="brand-tag">{{ sbrand|capitalize }}</span>{% else %}&ndash;{% endif %}</td>
         <td class="num">{{ n|fmt_num }}</td>
         <td class="num strong">{{ hits|fmt_num }}</td>
         <td class="num">{{ rate(hits, n) }}</td>
+        <td class="num strong">{{ hits2|fmt_num }}</td>
+        <td class="num">{{ rate(hits2, n) }}</td>
       </tr>
       {% else %}
-      <tr><td colspan="5" class="empty">Nothing yet.</td></tr>
+      <tr><td colspan="7" class="empty">Nothing yet.</td></tr>
       {% endfor %}
     </tbody>
   </table>

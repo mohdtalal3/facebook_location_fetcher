@@ -152,10 +152,11 @@ def matches():
         per_brand = [b for b in per_brand if b["brand"] == brand]
         checked = sum(b["checked"] for b in per_brand)
         matched = sum(b["matched"] for b in per_brand)
+        matched2 = sum(b["matched2"] for b in per_brand)
     else:
-        checked, matched = db.match_totals()
+        checked, matched, matched2 = db.match_totals()
     return render_template(
-        "matches.html", active="matches", checked=checked, matched=matched,
+        "matches.html", active="matches", checked=checked, matched=matched, matched2=matched2,
         per_brand=per_brand,
         sources=db.match_sources(brand or None),
         state=matcher.state)

@@ -161,19 +161,21 @@ def export_counts(brands):
 
 def match_brands():
     """Per-brand match counts from brand_summary."""
-    rows = _q("SELECT brand, numeric_ids, checked, matched FROM brand_summary "
+    rows = _q("SELECT brand, numeric_ids, checked, matched, matched2 FROM brand_summary "
               "ORDER BY matched DESC")
-    return [{"brand": r[0], "numeric_ids": r[1], "checked": r[2], "matched": r[3]}
+    return [{"brand": r[0], "numeric_ids": r[1], "checked": r[2], "matched": r[3],
+             "matched2": r[4]}
             for r in rows]
 
 
 def match_sources(brand=None):
     """Sources ranked by matches, from source_summary."""
-    rows = _q("SELECT url, brand, checked, matched FROM source_summary "
+    rows = _q("SELECT url, brand, checked, matched, matched2 FROM source_summary "
               "WHERE checked > 0 ORDER BY matched DESC, checked")
     return [r for r in rows if not brand or (r[1] or "").lower() == brand]
 
 
 def match_totals():
-    """(checked, matched) over all authors, each counted once."""
-    return _q("SELECT COALESCE(SUM(checked), 0), COALESCE(SUM(matched), 0) FROM match_log")[0]
+    """(checked, matched 01, matched 02) over all authors, each counted once."""
+    return _q("SELECT COALESCE(SUM(checked), 0), COALESCE(SUM(matched), 0), "
+              "COALESCE(SUM(matched2), 0) FROM match_log")[0]

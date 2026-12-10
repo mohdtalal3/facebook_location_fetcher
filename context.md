@@ -242,7 +242,8 @@ python migrate_to_supabase.py fb_authors.db   one-time SQLite migration
 - ads_power_filler.py: built, needs live testing on the AdsPower VM (--id test)
 - Server DB was emptied by user request — fresh start for branded scraping
 - Migration HAS since run: 35.8k authors + 14 sources live in Supabase
-- Client UID matching (Dec 2026): list = fb_matched_uids.txt in the project
+- Client UID matching (Dec 2026): TWO lists, 01 = fb_matched_uids.txt (authors.matched) and
+  02 = fb_email_uids.txt (authors.matched2, MATCH_FILE_2; subset of 01); both in the project
   root of the DASHBOARD server (or MATCH_FILE in .env), git-ignored, personal
   data. dashboard/matcher.py runs inside app.py every 30 min, reads only
   unchecked numeric IDs and sets authors.matched (NULL = unchecked); runs are
