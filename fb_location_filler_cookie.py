@@ -41,14 +41,16 @@ import author_db
 import run_log
 import throttle
 from ads_power_filler import _push  # same saving rules as the AdsPower filler
-from fb_location import BROWSER_HEADERS, PFBID_REDIRECT_RE, norm_profile_url
+from fb_location import (BROWSER_HEADERS, PFBID_REDIRECT_RE, norm_profile_url,
+                         profile_url_from_html,
+                         _extract_fields as _fb_extract_fields)
 
 ACCOUNTS_FILE = os.getenv("FB_ACCOUNTS_FILE") or os.path.join(
     os.path.dirname(os.path.abspath(__file__)), "fb_accounts.txt")
 IMPERSONATE = "chrome124"  # desktop Chrome: FB rejects mobile fingerprints here
 
 BATCH_SIZE = 50                       # results an account saves in one go
-PROFILE_DELAY = (3, 6)                # seconds between two profiles
+PROFILE_DELAY = (2, 4)                # seconds between two profiles
 BATCH_PAUSE = (10, 20)                # seconds after each batch
 RUN_BEFORE_REST = (30 * 60, 40 * 60)  # work this long ...
 REST_TIME = (5 * 60, 10 * 60)         # ... then rest this long
@@ -168,8 +170,12 @@ def _numeric_id(html, url, viewer):
 
 
 def lookup(account, kind, key):
-    """One profile, one request: the profile page has both the numeric id and
-    the location. Returns (kind, key, numeric, fields, profile_url)."""
+    """One profile, one request. FB serves two www render variants; the
+    location sits in structured item_subtitle rows in one and as plain
+    "Lives in / From X" text in the other - DETAIL_RE catches the first,
+    fb_location's full chain (FIELD_RE + generic scan) the second. Same
+    page, so no second request is ever needed. Returns
+    (kind, key, numeric, fields, profile_url)."""
     if kind == "pfbid":
         html, url = account.get(f"https://www.facebook.com/{key}")
         numeric = _numeric_id(html, url, account.user_id)
@@ -178,7 +184,9 @@ def lookup(account, kind, key):
     else:
         html, url = account.get(f"https://www.facebook.com/profile.php?id={key}")
         numeric = None
-    return kind, key, numeric, _fields(html), norm_profile_url(url)
+    fields = _fields(html) or _fb_extract_fields(html)
+    profile_url = norm_profile_url(url) or profile_url_from_html(html)
+    return kind, key, numeric, fields, profile_url
 
 
 # ---------------- queue and workers ----------------
