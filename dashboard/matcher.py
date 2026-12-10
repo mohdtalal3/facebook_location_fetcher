@@ -65,7 +65,7 @@ def _check_batch(ids1, ids2):
                     "LIMIT %s FOR UPDATE SKIP LOCKED", (BATCH,))
         rows = cur.fetchall()
         if not rows:
-            return 0, 0, 0
+            return 0, 0, 0, 0
         users = [r[0] for r in rows]
         new = {r[0] for r in rows if r[1]}  # never checked against list 01 before
         hits1 = [u for u in users if on_list(ids1, u)]
@@ -78,20 +78,21 @@ def _check_batch(ids1, ids2):
         cur.execute("INSERT INTO match_log (run_at, checked, matched, matched2) "
                     "VALUES (%s, %s, %s, %s)",
                     (datetime.now().isoformat(timespec="seconds"), len(new), n1, len(hits2)))
-        return len(users), n1, len(new)
+        return len(users), n1, len(new), len(hits2)
     return author_db._transaction(work)
 
 
 def run_once():
-    """Check every unchecked numeric profile. Returns (checked, matched on list 01)."""
+    """Check every unchecked numeric profile. Returns (checked, matched 01, matched 02)."""
     ids1, ids2 = load_ids(MATCH_FILE), load_ids(MATCH_FILE_2)
-    checked = matched = 0
+    checked = matched = matched2 = 0
     while True:
-        n, hits, new = _check_batch(ids1, ids2)
+        n, hits, new, hits2 = _check_batch(ids1, ids2)
         checked += new
         matched += hits
+        matched2 += hits2
         if n < BATCH:
-            return checked, matched
+            return checked, matched, matched2
         time.sleep(0.2)  # let page loads use the shared connection
 
 
@@ -107,9 +108,9 @@ def recheck():
 
 def _round():
     try:
-        checked, matched = run_once()
+        checked, matched, matched2 = run_once()
         state.update(error=None, last_run=datetime.now().strftime("%d %b %H:%M"))
-        print(f"matching: checked {checked:,} new profiles, {matched:,} on list 01")
+        print(f"matching: checked {checked:,} new profiles, {matched:,} on list 01, {matched2:,} on list 02")
     except FileNotFoundError:
         state["error"] = f"List file not found on this server: {MATCH_FILE} or {MATCH_FILE_2}"
         print(f"matching: {state['error']}")
