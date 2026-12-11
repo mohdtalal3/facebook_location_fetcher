@@ -681,6 +681,91 @@ def queue_size(status=PENDING):
 
 
 # ---------------------------------------------------------------------------
+# Likes (likes_fetcher.py): the same posts as comments, with their own status
+# ---------------------------------------------------------------------------
+@_retryable
+def claim_like_post():
+    """Take the newest post whose likes were not read yet (retries last) and
+    mark it processing. Returns (post_id, source_id) or None."""
+    def work(cur):
+        cur.execute(
+            "UPDATE scraped_posts SET like_status = %s WHERE post_id = ("
+            "  SELECT post_id FROM scraped_posts "
+            "  WHERE like_status = 0 AND source_id IS NOT NULL "
+            "  ORDER BY like_attempts, scraped_at DESC LIMIT 1 FOR UPDATE SKIP LOCKED) "
+            "RETURNING post_id, source_id", (PROCESSING,))
+        return cur.fetchone()
+    return _transaction(work)
+
+
+@_retryable
+def save_post_likes(post_id, source_id, likers):
+    """Save a post's likers AND mark its likes done in ONE transaction, so a
+    crash or retry never counts anyone twice.
+    likers: [{"user_id", "first_name", "last_name", "profile_url"}]"""
+    now = _now()
+    likers = sorted(likers, key=lambda p: p["user_id"])  # same lock order as comments
+
+    def work(cur):
+        cur.execute(
+            "UPDATE scraped_posts SET like_status = %s WHERE post_id = %s AND like_status <> %s",
+            (DONE, post_id, DONE))
+        if cur.rowcount == 0 or not likers:
+            return
+        psycopg2.extras.execute_values(cur, """
+            INSERT INTO authors (user_id, first_name, last_name, profile_url,
+                                 updated_at, status, comment_count, like_count)
+            VALUES %s
+            ON CONFLICT (user_id) DO UPDATE SET
+                like_count = authors.like_count + 1,
+                first_name = COALESCE(authors.first_name, EXCLUDED.first_name),
+                last_name  = COALESCE(authors.last_name,  EXCLUDED.last_name),
+                profile_url = COALESCE(authors.profile_url, EXCLUDED.profile_url),
+                updated_at = EXCLUDED.updated_at""",
+            [(p["user_id"], p["first_name"], p["last_name"], p["profile_url"], now)
+             for p in likers],
+            template="(%s, %s, %s, %s, %s, 'pending', 0, 1)")
+        psycopg2.extras.execute_values(cur, """
+            INSERT INTO author_sources (user_id, source_id, first_seen, last_seen,
+                                        sightings, interaction, likes)
+            VALUES %s
+            ON CONFLICT (user_id, source_id) DO UPDATE SET
+                last_seen = EXCLUDED.last_seen,
+                likes = author_sources.likes + 1""",
+            [(p["user_id"], str(source_id), now, now) for p in likers],
+            template="(%s, %s, %s, %s, 0, 0, 1)")
+    _transaction(work)
+
+
+@_retryable
+def release_like_post(post_id):
+    """Give a post back untouched (account stopped, Ctrl+C)."""
+    _transaction(lambda cur: cur.execute(
+        "UPDATE scraped_posts SET like_status = %s WHERE post_id = %s AND like_status = %s",
+        (PENDING, post_id, PROCESSING)))
+
+
+@_retryable
+def fail_like_post(post_id):
+    """Count a failed attempt: try again later, or failed after MAX_ATTEMPTS."""
+    _transaction(lambda cur: cur.execute(
+        "UPDATE scraped_posts SET like_attempts = like_attempts + 1, "
+        "like_status = CASE WHEN like_attempts + 1 >= %s THEN %s ELSE %s END "
+        "WHERE post_id = %s AND like_status = %s",
+        (MAX_ATTEMPTS, FAILED, PENDING, post_id, PROCESSING)))
+
+
+@_retryable
+def requeue_like_posts(status=PROCESSING):
+    """Put processing (after a stop/crash) or failed likes back to pending."""
+    def work(cur):
+        cur.execute("UPDATE scraped_posts SET like_status = %s, like_attempts = 0 "
+                    "WHERE like_status = %s", (PENDING, status))
+        return cur.rowcount
+    return _transaction(work)
+
+
+# ---------------------------------------------------------------------------
 # Saved brands and their group/page links (used by the desktop app)
 # ---------------------------------------------------------------------------
 @_retryable

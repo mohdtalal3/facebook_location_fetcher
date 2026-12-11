@@ -123,7 +123,7 @@ def export_chunks(brand=None, chunk=10000):
             params += [last[0], last[0], last[1]]
         rows = _q(
             "SELECT a.user_id, a.first_name, a.last_name, a.gender, a.location, "
-            "a.status, a.last_comment_date, a.comment_count, a.updated_at "
+            "a.status, a.last_comment_date, a.comment_count, a.updated_at, a.like_count "
             "FROM authors a WHERE " + " AND ".join(where) +
             " ORDER BY a.comment_count DESC, a.user_id LIMIT %s",
             params + [chunk])

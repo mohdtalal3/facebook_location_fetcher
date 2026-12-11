@@ -6,277 +6,290 @@
 ## HOW TO USE THIS FILE
 
 - Start: read the FILE MAP below → open the pointed files for details
-- Database structure → `schema.sql` (the source of truth for tables/indexes)
+- Database structure → `schema.sql` + `dashboard/setup_cron.py`
 - Secrets/connections → `.env` (gitignored, never commit)
 - This file also contains DECISIONS and GOTCHAS that are written nowhere else
 
 ## PROJECT IN ONE LINE
 
-Scrapes Facebook group/page posts + comments → builds a Supabase (Postgres)
-database of comment AUTHORS (numeric FB id, name, gender, location, status,
-last comment date, comment count, source origin) → per-brand CSV exports
-for the client. Multi-VM: different VMs scrape different brands (aldi, tj,
-costco...) into ONE central database.
+Scrapes Facebook group/page posts + comments → builds a Postgres database of
+comment AUTHORS (numeric FB id, name, gender, location, status, last comment
+date, comment count, source origin) → per-brand CSV exports and UID-list match
+rates for the client. Several machines write into ONE central database.
+
+**Client priority (Dec 2026): resolve the NUMERIC ID. Location is a bonus.**
+A login-walled profile does not need a location or profile link.
+
+## WHERE THINGS RUN
+
+- Database: self-hosted Supabase (Openship), see DATABASE below
+- Linux server (`/root/facebook_location_fetcher`): the dashboard
+- Windows machine: the fillers
+- Mac: development (`python3`)
+- Each machine has its own `.env`, `cursors.json` and logs
 
 ## FILE MAP (what to read for what)
 
 | file | read it for |
 |---|---|
-| `schema.sql` | **DB structure source of truth**: all tables, columns, indexes. Applied on connect only when the file changed (hash in table schema_version) |
-| `author_db.py` | ALL database functions (Postgres/Supabase via psycopg2). Same signatures as the old SQLite layer. Auto-heal: aborted tx rollback, stale ping, dead reconnect, @_retryable on every op |
-| `author_pipeline.py` | Comment → author processing: `_aggregate` (counts + max created_time), `process_post_batch` (batch, main.py CLI menu only). COMMENT_WORKERS=30 |
+| `schema.sql` | Core tables/indexes. Applied on connect only when the file changed (hash in table schema_version) |
+| `author_db.py` | ALL database functions (psycopg2). One shared connection, auto-heal (rollback, stale ping, reconnect), @_retryable |
+| `author_pipeline.py` | Comments → author counts (`_aggregate`, keeps the author's profile link). COMMENT_WORKERS=30 |
 | `post_fetcher.py` | Reads feeds and QUEUES posts (no comments). Waves of 3 sources saved in ONE insert, cursors saved after it; 10-20s pause per wave, 1-2 min after each round. Overview in logs/rounds.log. Called by the GUI |
-| `comment_fetcher.py` | Terminal script that works off the queue: `--workers N`, `--once`, `--retry-failed`. One copy only (advisory lock) |
-| `comment_scraper.py` | GraphQL comment/reply fetching + parsing (`collect_comments`, `fetch_replies`). Extracts author id/name/gender, created_time. `retry_request`: proxy rotation + "comments" throttle stream |
-| `group_post_scraper_v2.py` | Group feed pagination. `fetch_posts(limit, min_comments, batch_size, on_batch_complete, resume, max_hours, deadline, group_id)`. Null-node guards. Reels INCLUDED |
-| `post_scraper.py` | Page feed pagination. Same signature + `user_id` param |
-| `fb_location.py` | Location lookups: curl_cffi impersonation (chrome116/safari15_5), desktop /about + mobile fallback, JS-redirect following, degraded-render retries, generic keyword scan. All extraction regexes live here |
-| `location_filler.py` | Logged-out filler (Tier 1): NUMERIC authors only (pfbids are left to ads_power_filler.py), 10 workers like AdsPower: each takes the next ID from a shared queue, saves 50 results in ONE transaction (author_db.save_lookups, also stores the profile link from the page's canonical tag), then pauses 10-20s; 20s between passes. Standalone: `python location_filler.py` |
-| `ads_power_filler.py` | **Logged-in browser filler (Tier 2)**: AdsPower local API → Selenium (view-source navigation) → resolves EVERYTHING logged-out couldn't. Flags: --id, --limit, --once |
+| `comment_fetcher.py` | Works off the post queue: `--workers N`, `--once`, `--retry-failed`. One copy only (advisory lock) |
+| `comment_scraper.py` | GraphQL comment/reply fetching + parsing; `find_story_id` (see gotchas). `retry_request`: proxy rotation + "comments" throttle stream |
+| `group_post_scraper_v2.py` | Group feed pagination. Null-node guards. Reels INCLUDED |
+| `post_scraper.py` | Page feed pagination |
+| `likes_scraper.py` | Who reacted to a post. By hand it only prints; `--cookies` = full list |
+| `likes_fetcher.py` | **Saves likers**: one worker per account of fb_accounts.txt, posts = scraped_posts (like_status) |
+| `fb_location.py` | Lookups: `pfbid_lookup` + `get_location_mobile` (logged out), extraction regexes, `norm_profile_url` |
+| `location_filler.py` | **Logged-out filler** (main one): pfbids only for now |
+| `fb_location_filler_cookie.py` | **Logged-in filler without a browser** (account cookies + proxies) |
+| `ads_power_filler.py` | **Logged-in browser filler** (AdsPower + Selenium). Its save rules (`_push`) are also used by the cookie filler |
+| `dashboard/` | Flask client dashboard: `app.py`, `db.py` (queries), `matcher.py` (UID lists), `setup_cron.py` (summary tables) |
 | `throttle.py` | Per-stream rate-limit pauses: feed / comments / locations (2 min, independent) |
-| `facebook_ui.py` | GUI. Saved brands + links, "Fetch Posts" (queues only, via post_fetcher). Simple Post tab |
-| `main.py` | CLI menu + `extract_group_id/user_id/post_id_from_url` (3-attempt retry each) |
-| `cursor_store.py` | Pagination cursors — LOCAL per-VM file `cursors.json` (NOT in Supabase, by design) |
-| `run_log.py` | Per-source log files (logs/group_<id>.log etc.), thread-local, file-only |
-| `proxy_utils.py` | Proxy config: rotating (dataimpulse) / static (cookie mode). `refresh_proxy` |
-| `export_csv.py` | REMOVED — replaced by the client dashboard (dashboard/), which serves the same per-brand CSV export |
-| `stats.py` | 5-line DB stats |
-| `migrate_to_supabase.py` | ONE-TIME SQLite → Supabase data migration |
-| `single_post_image.py` | Simple-post image fetch (used by Simple Post tab) |
-| `data.txt` | User's notes: ALDI brand URLs (13 groups + 2 pages) |
-| `.agents/skills/` | Installed Supabase skills (gitignored): postgres best practices + platform guide |
+| `facebook_ui.py` | Desktop GUI. Saved brands + links, "All brands", "Fetch Posts" (queues only). Simple Post tab |
+| `main.py` | CLI menu + `extract_group_id/user_id/post_id_from_url` |
+| `cursor_store.py` | Pagination cursors — LOCAL per-machine `cursors.json` (not in the DB, by design) |
+| `run_log.py` | Log files, thread-local; `mask` hides user:password in URLs |
+| `proxy_utils.py` | Rotating proxy / static proxy (GUI cookie mode) |
+| `stats.py` | Quick DB counts |
+| `migrate_to_supabase.py` | Old one-time SQLite → Postgres migration (already done) |
+| `single_post_image.py` | Image fetch for the Simple Post tab |
+| `data.txt` | Brand group/page URLs. The GUI uses the `saved_links` table, not this file |
 
-## DATABASE (Supabase — session pooler)
+## DATABASE (self-hosted Supabase on Openship, moved Dec 2026)
 
-Connection: `.env` → `DB_CONNECTION` (session pooler string — direct
-db.<ref>.supabase.co is IPv6-only and does NOT resolve; pooler required).
-One persistent connection per process, auto-healed (see author_db).
+Connection: `.env` → `DB_CONNECTION`, a direct Postgres connection (user
+`postgres`, port 5432, no pooler, NO SSL). Postgres 17, max_connections 100.
+Raw Postgres only — the Supabase API client is not used.
 
-### Tables (full DDL in schema.sql)
+### Tables
 
 ```
-authors:        user_id (PK, numeric after conversion), first_name, last_name,
-                gender, location, status, last_comment_date, comment_count, updated_at,
-                profile_url (resolved link e.g. facebook.com/tammykolden; AdsPower filler only, NULL for older rows)
+authors:        user_id (PK: numeric id, or pfbid until resolved), first_name,
+                last_name, gender, location, status, last_comment_date,
+                comment_count, updated_at, profile_url,
+                matched / matched2 (setup_cron.py)
 sources:        source_id (PK), type (group/page), name, url, brand
 author_sources: (user_id, source_id) PK, first_seen, last_seen, sightings,
-                interaction (1=comment, 0=like; PK gets interaction when the likes
-                scraper ships - swap with scrapers paused, see schema.sql)
-saved_links:    (brand, url) PK, source_id (cached), position   ← brands/links saved in the GUI
-scraped_posts: post_id (PK), post_type, source_id, interaction, status, attempts, scraped_at
-                status 0=pending 1=processing 2=done 3=failed (3 attempts). Default 2.
-                ← dedup AND the comment queue. source_id = group/page the post
-                  came from (NULL for posts scraped before Dec 2026 - backfill
-                  from per-source logs done: ALDI 7,480 + Trader Joe 10,985 = all rows
-                  as of 7 Dec 2026). interaction 1=comments 0=likes
-pfbid_map:      pfbid (PK) → numeric_id                  ← repeat sightings = 0 requests
-brand_summary:  brand (PK), authors, done, pending, no_location,
-                pfbid_failed, numeric_ids, sources, comments   ← status-based counts
-source_summary: source_id (PK), name, type, brand, authors
-                ← precomputed for the dashboard. Refreshed ONLY by pg_cron
-                  (job 'refresh-brand-summary', every 30 min, function
-                  refresh_brand_summary(), setup: dashboard/setup_cron.py,
-                  idempotent — creates tables, schedules, backfills once).
-                  Function raises its own statement_timeout to 10min
-                  (2min default too tight at 1M+ rows). No Python
-                  refresh path — the dashboard only READS these tables
+                interaction (1=comment, 0=like)
+saved_links:    (brand, url) PK, source_id (cached), position
+scraped_posts:  post_id (PK), post_type, source_id, interaction, status,
+                attempts, scraped_at,    ← dedup AND the comment queue
+                like_status, like_attempts   ← likes_fetcher.py
+                status 0=pending 1=processing 2=done 3=failed (3 attempts)
+pfbid_map:      pfbid (PK) → numeric_id  ← repeat sightings = 0 requests
+brand_summary / source_summary: precomputed dashboard numbers
+match_log:      one row per matching batch
 ```
 
-Indexes: PKs everywhere + partial `idx_authors_pending_location (WHERE location IS NULL)`
-+ `idx_author_sources_source` + `idx_sources_brand`.
+`brand_summary`, `source_summary`, `match_log`, the matched columns and
+`refresh_brand_summary()` come from `dashboard/setup_cron.py`, NOT only
+schema.sql. Run it by hand once after changing it (safe to re-run). pg_cron
+runs the refresh every 30 min.
 
-### authors.status (lifecycle)
-- `pending`      → never checked (filler queue)
+### authors.status
+- `pending`      → never checked, or (older numeric rows) walled and waiting for a login
 - `done`         → location found
-- `no_location`  → checked, numeric ID, nothing public — FINAL, never retried
-- `pfbid_failed` → resolution login-walled — retryable (reset: set location=NULL)
+- `no_location`  → checked, nothing public
+- `login_wall`   → only readable logged in (logged-out filler)
+- `pfbid_failed` → a logged-in filler could not resolve the pfbid
 
-### location column states
-- NULL = never attempted → filler picks up
-- ''   = attempted, nothing found → never retried
+### location column
+- NULL = never tried → the logged-out filler picks it up
+- ''   = tried, nothing found
 - text = found
 
-### Two count columns (both needed)
-- `authors.comment_count` = TOTAL lifetime activity (CSV sort key, client-facing)
-- `author_sources.sightings` = per-source breakdown
-- Failed pfbids keep BOTH the count and their junction rows (so a later AdsPower retry keeps the brand link). Authors whose rows were deleted before this change (~28.6k) stay unlinked
+### Comments and likes are counted apart
+- `authors.comment_count` (CSV sort key) / `authors.like_count`
+- `author_sources.sightings` (comments) / `author_sources.likes` per source
+- A person can have both; likers-only have comment_count 0
+- Unresolved pfbids KEEP their rows, so a later resolve keeps the brand link
 
 ## KEY FLOWS
 
-### Scraping (two processes on one VM)
+### Scraping
 ```
 GUI "Fetch Posts" -> post_fetcher.run
   waves of 3 sources -> one insert (status 0) -> THEN feed cursors saved
-  10-20s per wave; 1-2 min between rounds; no backlog limit
 python comment_fetcher.py
-  claims 100 pending at a time (-> 1) into memory, 30 workers; >=10s between claims, 60s when empty, save_post_result = authors + source links
-  + status 2 in ONE transaction (never double counts)
-  error or no post data in the reply -> back of queue; 3 attempts -> 3 (failed)
-  on start: all status 1 -> 0 (why only one copy may run)
-  comments are fetched logged-out (GUI cookies are not passed to it)
+  claims 100 pending posts, 30 workers; authors + source links + status 2 saved
+  in ONE transaction (never double counts)
+  error or no post data -> back of queue; 3 attempts -> failed
+  on start: status 1 -> 0 (why only one copy may run)
+  comments are fetched logged out
 ```
 
-### Location filling (two tiers)
+The comment author's profile link is saved in `authors.profile_url` when
+Facebook sends a non-pfbid one.
+
+### likes_fetcher.py (logged in, accounts + proxies from fb_accounts.txt)
 ```
-Tier 1: location_filler.py — logged-out, free, no account risk
-        → pending NUMERIC authors only (pfbids are not touched); ONE request: the mobile
-          profile page. Login wall → status stays 'pending' + location '' (parked for Tier 2)
-Tier 2: ads_power_filler.py — AdsPower + Selenium, LOGGED-IN account
-        → ALL pfbids first (pending + pfbid_failed), then numeric no_location retries
-        → view-source navigation (raw HTML, no render)
-        → paced: 2s + jitter per visit
+one post per account at a time, newest first (scraped_posts.like_status 0)
+post's reaction id read logged out, then the full list, 10 people per request
+(Facebook caps it at 10), 2-4s between pages, rest 5-10 min every 30-40 min
+a post is saved when its list is complete, in ONE transaction (never double
+counts); stopped halfway = read again from the start
+--once, --limit N posts, --accounts N, --retry-failed. One copy only
+```
+Likers come with numeric id and profile link, no gender, no reaction time and
+no location (location_filler.py skips numeric ids for now). Do not run it together with the
+cookie filler on the same accounts.
+
+Logged out (`likes_scraper.py` without --cookies) only gives ~19 people per
+reaction type, mostly pfbid; the full list is refused (code 1675002). Some pages
+show reaction counts but no names even logged in.
+
+Gender of a login-walled profile cannot be read logged out (open profiles have
+`"gender"` on the www profile page). Guessing from first name against known
+authors tested 99.4% correct on 84% of people - NOT built.
+
+### location_filler.py (logged out)
+```
+pfbids only (comment_count desc); numerics are skipped while
+INCLUDE_NUMERIC = False. No cap; --limit N, --once
+30 workers, each saves 50 results in one transaction, then pauses 10-20s
+2 attempts per profile; a network error saves nothing (retried next pass)
+
+pfbid   -> pfbid_lookup: m.facebook.com/<pfbid>?_rdc=1&_rdr, safari_ios,
+           redirects followed by hand
+             walled: "refresh: fb://profile/?id=N" header -> numeric id only
+             open:   redirects to the full page -> id + location + link
+             sent to login without an id: retried once, then login_wall
+numeric -> get_location_mobile: the mobile profile page
+
+location -> done | nothing public -> no_location | walled -> login_wall
+```
+`author_db.save_pfbids` moves the pfbid row into the numeric row (counts and
+sources added, pfbid_map saved) and never erases a saved location.
+
+### fb_location_filler_cookie.py (logged in, no browser)
+```
+fb_accounts.txt (gitignored), one account per line:  proxy | cookie
+one worker per account; an account without a proxy is skipped
+queue: pfbid pending first, then numeric pending
+  --walled        only login_wall rows
+  --retry-failed  also pfbid_failed pfbids
+  --once, --limit N
+  --test <id|pfbid>  print only, save nothing
+one request per profile: the www profile page, location from the
+"Personal details" rows
+2-4s between profiles, 10-20s per batch of 50, rest 5-10 min every 30-40 min
+3 tries on network errors; 5 failed profiles in a row stop the account;
+login/checkpoint/"not served as this account" stops it at once
+rate limited -> that account waits 10 min
 ```
 
-### pfbid → numeric conversion
+### ads_power_filler.py (logged in, browser)
 ```
-pfbid row → resolved (mobile redirect gives numeric id; location if present)
-  → authors row re-keyed to numeric (pfbid row deleted)
-  → author_sources junction rows re-keyed (sightings merged)
-  → pfbid_map saves mapping (repeat sightings = 0 requests)
-Failed → status pfbid_failed, junction rows KEPT (a retry that resolves it re-keys them)
+all pfbids with no location, then numerics (pending first, then retries)
+view-source navigation; one Chrome per AdsPower profile
+--once, --limit N, --profiles N, --id <id> (tests one AND saves it)
 ```
+
+### Dashboard
+```
+cd dashboard && python3 app.py        (port 5010, or DASHBOARD_PORT)
+login (DASHBOARD_PASSWORD) -> pick a brand -> Overview, Matches, Exports
+```
+- Overview and Matches read the summary tables (up to 30 min old)
+- Overview: Total authors, Numeric ID (resolved %), Pending (pfbid still waiting),
+  Not resolved (pfbid with status pfbid_failed or login_wall), With location
+- Export: all numeric-ID authors, any status; over 50,000 rows → zip of CSV parts
+- The dashboard never applies schema changes (they would lock live tables)
+
+### Client UID matching
+- Two lists, one numeric ID per line, in the project root of the dashboard
+  server (personal data, gitignored): 01 = `fb_matched_uids.txt`
+  (`MATCH_FILE`), 02 = `fb_email_uids.txt` (`MATCH_FILE_2`, a subset of 01)
+- `matcher.py` runs inside app.py every 30 min, checks only unchecked numeric
+  IDs against both lists, sets `authors.matched` / `matched2`
+- New list file: `python3 matcher.py --recheck`
 
 ## .ENV VARIABLES (gitignored — never commit)
 
 ```
-DB_CONNECTION        Supabase session pooler string (postgresql://postgres.<ref>:pw@aws-0-<region>.pooler.supabase.com:5432/postgres)
-ROTATING_PROXY       dataimpulse rotating proxy (no country pin)
-STATIC_PROXY         static proxy (cookie mode only; country pin as needed)
-SUPABASE_URL/KEYS    REST client creds (NOT used by the data layer — raw Postgres is)
-ADS_POWER            AdsPower API key (browser filler)
-PROFILE              AdsPower profile id (browser filler)
-ADSPOWER_API_BASE    http://local.adspower.net:50325
-ADSPOWER_WAIT        seconds between batches of tabs (default 2)
-ADSPOWER_TABS        pages loaded in parallel tabs per batch (default 1 = one at a time)
+DB_CONNECTION         postgresql://postgres:<password>@<host>:5432/postgres
+ROTATING_PROXY        rotating proxy (scraping + logged-out lookups)
+STATIC_PROXY          static proxy (GUI cookie mode only)
+DOC_GROUP, DOC_PAGE   feed query doc ids (GUI refuses to fetch without them)
+DASHBOARD_PASSWORD, DASHBOARD_PORT, DASHBOARD_SECRET_KEY
+MATCH_FILE, MATCH_FILE_2   optional list paths
+FB_ACCOUNTS_FILE      optional, default fb_accounts.txt
+ADS_POWER             AdsPower API key
+ADSPOWER_PROFILES     profile ids, comma separated (or PROFILE; empty = all)
+ADSPOWER_API_BASE, ADSPOWER_WAIT, ADSPOWER_TABS
 ```
 
 ## COMMANDS
 
 ```
-python facebook_ui.py                 GUI (fetches posts into the queue)
-python comment_fetcher.py              fetches comments for queued posts
-python location_filler.py             logged-out filler (continuous; --once = single pass)
-python ads_power_filler.py            logged-in browser filler (continuous)
-python ads_power_filler.py --id <id>  test ONE author (pfbid or numeric)
-python ads_power_filler.py --limit 50 --once   (ADSPOWER_TABS=N = pages loaded at once, default 1)
-python export_csv.py --brand aldi     REMOVED — use the dashboard Exports page
-python stats.py                       5-line DB stats
-python migrate_to_supabase.py fb_authors.db   one-time SQLite migration
+python3 facebook_ui.py                   GUI (queues posts)
+python3 comment_fetcher.py               comments for queued posts
+python3 likes_fetcher.py                 likers of scraped posts (uses accounts)
+python3 location_filler.py               logged-out filler (continuous; --once, --limit 500)
+python3 fb_location_filler_cookie.py     logged-in filler, cookies (--walled for login_wall rows)
+python3 ads_power_filler.py              logged-in filler, AdsPower
+python3 dashboard/setup_cron.py          create/update summary tables + cron job
+python3 stats.py                         quick DB counts
 ```
+
+Logs in `logs/`: `rounds.log`, `<type>_<source id>.log`, `filler_locations.log`, `likes_<last 6 of c_user>.log`,
+`cookie_<last 6 of c_user>.log`, `adspower_<profile>.log`.
 
 ## DECISIONS & GOTCHAS (written nowhere else)
 
-1. A source's turn ends after the feed page that reaches 5 posts (usually 6) - never
-   stop mid-page, the cursor skips the whole page; 30 comment workers.
-   Log messages go through run_log.mask, which hides user:password in URLs
-2. Reels/videos INCLUDED (no skip) — client request
+1. A source's turn ends after the feed page that reaches 5 posts - never stop
+   mid-page, the cursor skips the whole page
+2. Reels/videos INCLUDED — client request
 3. Comment text NEVER saved — only counts + author identity
 4. Counts accumulate across runs; scraped_posts dedup prevents inflation
 5. last_comment_date = FB's created_time, GREATEST() so it never regresses
-6. Failed pfbids: authors row STAYS (prevents re-lookup) and junction rows STAY too (changed Dec 2026 - they used to be deleted, which left resolved authors with no brand link)
-7. Cursors: LOCAL per-VM — each VM tracks its own rotation (user decision)
-8. Empty feed page = NO cursor exists (FB protocol: cursor lives in the response)
-   → stop; resume retries from the last good cursor
-9. Null-node responses: guarded with `.get('node') or {}` in BOTH scrapers —
-   cursor still captured from page_info, pagination continues
-10. Rate limits: per-stream 2-min pauses (feed/comments/locations INDEPENDENT —
-    comments kept working while feed was throttled, observed in logs)
-11. ID extraction (group/page/post): 3 attempts, 3s delays — mandatory for flow
-12. curl_cffi impersonation fixed TLS-fingerprint degraded renders
-    (was 2/5-3/5 success, now 5/5)
-13. Generic keyword scan = final extraction fallback (Lives in/From/Current city/
-    Hometown/Moved to + place) — no false positives on 6 known no-location profiles
-14. view-source: navigation in ads_power_filler = lighter raw-source lookups
-    (user's idea); source text unescaped from the <pre> wrapper
-15. Filler split from GUI: runs as an independent process (user decision)
-16. Supabase API client NOT used for the data layer — raw Postgres because:
-    atomic count accumulation (API read-modify-write = race conditions between
-    VMs), bulk upserts (1 statement vs 150 HTTP calls), DDL, joins, transactions
-17. Session pooler (not transaction pooler): few long-lived connections fit
-    session mode; switch = port 5432 → 6543 if ever scaling to many VMs
-18. HAR files contain session cookies — gitignored, never commit
-19. psycopg2 gotcha: never pass empty-tuple params with literal % in SQL
-    (LIKE 'fresh_p%' breaks interpolation) — helpers skip params when None
-20. Postgres ON CONFLICT: qualify existing-row refs with the table name
-    (authors.col) — unqualified refs are AmbiguousColumn errors.
-    BIT US Dec 2026: merge_author had THREE bare refs (comment_count,
-    status in CASE, and the count) — silent since the empty-DB days
-    (DO UPDATE never ran), exploded after the 37k migration landed
-    (every repeat author hit the conflict path → 42702 error storm,
-    merges silently lost). Fixed + conflict-path verified with a
-    rolled-back test. migrate_to_supabase.py author_sources upsert
-    had the same bug (LEAST/GREATEST bare refs) — also fixed.
-    RESTART any running filler/scraper VM after pulling this fix.
+6. Story ID for comments is `S:_I<owner>:<post_id>:<number>`. The scraper
+   guesses number = post_id; for some posts (events, picture updates, reels)
+   that returns nothing, so `find_story_id` reads the real one from the post page
+7. mbasic.facebook.com is useless (always login). Logged-in m.facebook.com
+   returns a JavaScript shell with no data — logged-in lookups use www
+8. Logged in, the location is on the main profile page ("Personal details"),
+   not on /about
+9. Empty feed page = NO cursor → stop; resume retries from the last good cursor
+10. Null nodes: guarded with `.get('node') or {}` in both feed scrapers
+11. Rate limits pause per stream (feed/comments/locations are independent)
+12. curl_cffi browser impersonation is required (TLS fingerprint)
+13. Raw Postgres, not the Supabase API: atomic count accumulation across
+    machines, bulk upserts, transactions
+14. Concurrent writers lock author rows in the same order (user_id COLLATE "C")
+15. psycopg2: never pass empty-tuple params with a literal % in SQL
+16. ON CONFLICT: qualify existing-row columns with the table name
+    (`authors.col`), otherwise AmbiguousColumn
+17. HAR files contain session cookies — gitignored, never commit. Same for
+    `fb_accounts*.txt`, the UID lists and `exports/`
 
-## KNOWN LIMITATIONS
+## KNOWN ISSUES / OPEN ITEMS
 
-- Logged-out lookups hit login walls / degraded renders (IP-reputation flakiness)
-  → Tier 2 (AdsPower) covers the residual; user is building this path
-- last_comment_date = latest comment on SCRAPED posts only (not all of FB)
-- Likers: logged-out tooltip = preview only (~6-10 names, pfbid ids);
-  full list is login-gated (needs fresh cookies)
-- Sharers: available logged-out via tooltip (doc 9843821265734688) — NOT yet integrated
-- Supabase free tier: 500MB — Pro ($25/mo, 8GB) needed for 1M+ authors per brand
-- Old SQLite rows (pre-feature) have NULL last_comment_date/status — they
-  backfill when authors are re-encountered in new scrapes
+- `ads_power_filler.save_result` writes location '' on a numeric row after a
+  merge with no location, which can erase a saved one (the cookie filler uses
+  it too). `save_pfbids` does not have this problem
+- Older walled numeric rows still have status `pending` (not `login_wall`), so
+  `--walled` skips them; the plain cookie run includes them
+- Some old junk location values remain ("Social media, …", "Lives in …")
+- About 30k authors have no brand source, so per-brand numbers do not add up to
+  all authors
+- Database server: port 5432 is open without SSL — restrict it by firewall
+  (Docker bypasses ufw) and enable backups in Openship
+- last_comment_date = latest comment on SCRAPED posts only
+- Sharers are not scraped
+- A post's likes are read once; reactions added later are not picked up
 
-## SUPABASE GRAPHQL ENDPOINTS (reference)
+## FACEBOOK GRAPHQL REFERENCE (reactions used by likes_scraper.py; shares not)
 
-- Reaction tooltip (likers preview, logged-out OK): doc 26417294487963485
+- Reaction tooltip (likers preview ~6-10, logged out OK): doc 26417294487963485
   variables: {feedbackTargetID: base64("feedback:<pfbid>"), reactionID: "1678524932434102"}
-- Shares tooltip (sharers w/ NUMERIC ids, logged-out OK): doc 9843821265734688
+- Shares tooltip (sharers with NUMERIC ids, logged out OK): doc 9843821265734688
   variables: {feedbackTargetID: base64("feedback:<pfbid>")}
-- Full likers dialog (COOKIES REQUIRED — fresh session): doc 29771866012403077
+- Full likers dialog (COOKIES REQUIRED): doc 29771866012403077
   variables: {count: 10, cursor, feedbackTargetID, id, nameQuery: null,
               reactionID: null, scale: 2}
-- Logged-out reactor dialog → "Unauthorized logged out query" (code 1675002) — hard block
 - Rate limit reply: {"errors":[{"message":"Rate limit exceeded","code":1675004}]}
-- Logged-out GraphQL block: code 1675002 "Unauthorized logged out query"
-
-## CURRENT STATE (as of this file's writing)
-
-- Supabase layer: LIVE and verified (schema, round-trip, accumulation, statuses,
-  brand export, cursors, auto-heal — all tested green)
-- Local SQLite: deleted (was test data). Real 37k-row SQLite lives on the
-  server — run migrate_to_supabase.py THERE once
-- ads_power_filler.py: built, needs live testing on the AdsPower VM (--id test)
-- Server DB was emptied by user request — fresh start for branded scraping
-- Migration HAS since run: 35.8k authors + 14 sources live in Supabase
-- Client UID matching (Dec 2026): TWO lists, 01 = fb_matched_uids.txt (authors.matched) and
-  02 = fb_email_uids.txt (authors.matched2, MATCH_FILE_2; subset of 01); both in the project
-  root of the DASHBOARD server (or MATCH_FILE in .env), git-ignored, personal
-  data. dashboard/matcher.py runs inside app.py every 30 min, reads only
-  unchecked numeric IDs and sets authors.matched (NULL = unchecked); runs are
-  logged in match_log. brand_summary/source_summary carry checked + matched
-  (pg_cron). Columns come from setup_cron.py, NOT schema.sql: run it once
-  after changes. New list: `python3 matcher.py --recheck`. This is the only
-  thing the dashboard writes. Page: /matches.
-- Client dashboard: dashboard/ folder (Flask, read-only, password-gated).
-  Run `python3 app.py` there → localhost:5001. Reuses author_db but skips
-  schema init (its ALTER TABLE locks stall against live scraper writes)
-  and commits after every SELECT (no idle-in-transaction sessions).
-  Brand-first flow: login → /select-brand → session['brand'] scopes every
-  page (Overview stats, Matches, Exports). Overview reads ONLY the
-  brand_summary + source_summary tables, refreshed solely by pg_cron
-  every 30 min. Page loads never scan authors/author_sources.
-  Top locations card removed (noisy extraction output, user request)
-
-## Cookie filler (fb_location_filler_cookie.py)
-
-Logged-in filler without a browser. Accounts in fb_accounts.txt (git-ignored),
-one per line `proxy | cookie`; one worker per account; an account without a
-proxy is skipped. Queue: pfbid pending first, then login-wall numerics
-(status pending). One request per profile: the www profile page, location read
-from the "Personal details" rows (feature_surface current_city / hometown);
-/about no longer carries them. Saves with the AdsPower filler's rules. A page
-not served as the account (dead cookie) stops that account and saves nothing.
-
-## Logged-out pfbid resolving (location_filler.py, Dec 2026)
-
-fb_location.pfbid_lookup: m.facebook.com/<pfbid> with safari_ios, redirects
-followed by hand. A walled profile answers with a "refresh" header
-fb://profile/?id=N (numeric id only); an open one redirects to the full page
-(id + location). Status login_wall = only readable logged in; run those with
-`fb_location_filler_cookie.py --walled`. author_db.save_pfbids merges into the
-numeric row and never erases a saved location. Comment author links are saved
-in authors.profile_url when Facebook sends a non-pfbid one.
+- Logged-out block: code 1675002 "Unauthorized logged out query"

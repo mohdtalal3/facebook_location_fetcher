@@ -173,7 +173,7 @@ def export_page():
 
 EXPORT_HEADER = ["user_id", "first_name", "last_name", "gender", "brand",
                  "location", "status", "last_comment_date",
-                 "comment_count", "sources", "updated_at"]
+                 "comment_count", "like_count", "sources", "updated_at"]
 PART_ROWS = 50_000  # rows per CSV file; bigger exports become a zip of parts
 
 
@@ -206,7 +206,7 @@ def _csv_lines(brand):
             srcs = sources_map.get(r[0], [])
             brand_label = brand or ", ".join(sorted(brands_map.get(r[0], [])))
             yield [r[0], r[1], r[2], r[3], brand_label, r[4] or "",
-                   r[5] or "", r[6] or "", r[7], "; ".join(srcs), r[8]]
+                   r[5] or "", r[6] or "", r[7], r[9], "; ".join(srcs), r[8]]
 
 
 def _csv_bytes(rows):

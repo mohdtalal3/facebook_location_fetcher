@@ -1,0 +1,218 @@
+"""Likes fetcher: reads who reacted to the scraped posts and saves them.
+
+One worker per account of fb_accounts.txt, each through its own proxy. A
+worker takes ONE post at a time from the database, reads the full list of
+people who reacted (10 per request) and saves the post when the list is
+complete. A post that is stopped halfway is read again from the start.
+
+    python3 likes_fetcher.py                  # continuous
+    python3 likes_fetcher.py --once           # stop when no post is left
+    python3 likes_fetcher.py --limit 20       # only 20 posts, then exit
+    python3 likes_fetcher.py --accounts 2     # use only the first 2 accounts
+    python3 likes_fetcher.py --retry-failed   # try failed posts again first
+
+Run only ONE copy, and do not run the cookie location filler on the same
+accounts at the same time.
+
+Saved apart from comments: authors.like_count and author_sources.likes
+(comments stay in comment_count / sightings). The posts are the ones in
+scraped_posts, with their own like_status.
+New people already have a numeric id; location_filler.py skips those for now.
+"""
+import argparse
+import os
+import random
+import sys
+import threading
+import time
+
+import psycopg2
+
+import author_db
+import likes_scraper
+import run_log
+from author_pipeline import _split_name
+from fb_location import norm_profile_url
+from fb_location_filler_cookie import (MAX_FAILS, RATE_LIMIT_PAUSE, REST_TIME,
+                                       RUN_BEFORE_REST, LoggedOut, RateLimited,
+                                       load_accounts)
+
+PAGE_DELAY = likes_scraper.PAGE_DELAY  # seconds between two pages / posts
+EMPTY_WAIT = 60                        # seconds before looking for new posts again
+LOCK_KEY = 726002                      # advisory lock: one likes fetcher at a time
+
+
+def say(tag, msg):
+    print(f"{time.strftime('%H:%M:%S')} | {tag} | {msg}", flush=True)
+    run_log.log(msg)
+
+
+def _row(liker):
+    first, last = _split_name(liker["author"])
+    return {"user_id": liker["author_id"], "first_name": first, "last_name": last,
+            "profile_url": norm_profile_url(liker["author_url"])}
+
+
+class Run:
+    """What the workers share."""
+
+    def __init__(self, limit):
+        self.stop = threading.Event()
+        self.lock = threading.Lock()
+        self.left = limit  # posts still to take, None = no limit
+        self.posts = self.people = 0
+
+    def take(self):
+        with self.lock:
+            if self.left is None:
+                return True
+            if self.left <= 0:
+                return False
+            self.left -= 1
+            return True
+
+
+class Worker:
+    def __init__(self, account, run, once):
+        self.account, self.run, self.once = account, run, once
+        self.tag = account.tag
+        self.next_rest = time.time() + random.uniform(*RUN_BEFORE_REST)
+
+    def pause(self):
+        """Between two requests; now and then a longer rest."""
+        if time.time() >= self.next_rest:
+            secs = random.uniform(*REST_TIME)
+            say(self.tag, f"😴 resting {secs / 60:.1f} min")
+            self.run.stop.wait(secs)
+            self.next_rest = time.time() + random.uniform(*RUN_BEFORE_REST)
+        else:
+            self.run.stop.wait(random.uniform(*PAGE_DELAY))
+
+    def read_post(self, login, post_id, source_id):
+        """The whole list of one post, saved when complete. Returns the number
+        of people, or None if stopped before the end (nothing saved)."""
+        target = likes_scraper.feedback_id(post_id, source_id)  # logged out
+        found, cursor = {}, None
+        while not self.run.stop.is_set():
+            try:
+                page, cursor = login.page(target, cursor)
+            except RateLimited:  # wait here, so the pages read are not lost
+                say(self.tag, f"🛑 rate limited - waiting {RATE_LIMIT_PAUSE // 60} min")
+                self.run.stop.wait(RATE_LIMIT_PAUSE)
+                continue
+            before = len(found)
+            for p in page:
+                if p["author_id"] and p["author_id"].isdigit():
+                    found.setdefault(p["author_id"], p)
+            if not cursor or not page:
+                author_db.save_post_likes(post_id, source_id, [_row(p) for p in found.values()])
+                with self.run.lock:
+                    self.run.people += len(found)
+                return len(found)
+            if len(found) // 100 > before // 100:
+                say(self.tag, f"  {post_id}: {len(found):,} people so far")
+            self.pause()
+        return None
+
+    def work(self):
+        run_log.set_source("likes", self.tag)  # logs/likes_<last 6 of c_user>.log
+        try:
+            login = likes_scraper.LoggedIn(self.account)
+        except Exception as e:
+            say(self.tag, f"🚫 account not usable: {run_log.mask(e)[:100]}")
+            return
+        fails = 0
+        while not self.run.stop.is_set() and self.run.take():
+            post = None
+            try:
+                post = author_db.claim_like_post()
+                if not post:
+                    if self.once or self.run.left is not None:
+                        break
+                    self.run.stop.wait(EMPTY_WAIT)
+                    continue
+                people = self.read_post(login, *post)
+                if people is None:
+                    author_db.release_like_post(post[0])
+                    break
+                fails = 0
+                with self.run.lock:
+                    self.run.posts += 1
+                say(self.tag, f"✓ post {post[0]}: {people:,} people")
+                self.pause()
+            except LoggedOut as e:
+                self._release(post)
+                say(self.tag, f"🚫 account stopped: {e}. Update its cookie in fb_accounts.txt")
+                break
+            except RateLimited:  # on the account's first page, before a post
+                self._release(post)
+                self.run.stop.wait(RATE_LIMIT_PAUSE)
+            except Exception as e:
+                fails += 1
+                say(self.tag, f"⚠️ post {post[0] if post else '?'}: {run_log.mask(e)[:100]}")
+                if post:
+                    try:
+                        author_db.fail_like_post(post[0])
+                    except Exception as db_error:
+                        run_log.log(f"could not record the failure: {db_error}")
+                if fails >= MAX_FAILS:
+                    say(self.tag, f"❌ {fails} posts failed in a row - stopping this account")
+                    break
+                self.pause()
+
+    def _release(self, post):
+        if post:
+            author_db.release_like_post(post[0])
+
+
+def only_one_copy():
+    """Hold a database lock for as long as this process lives."""
+    conn = psycopg2.connect(author_db.DB_CONNECTION, connect_timeout=15)
+    conn.autocommit = True
+    with conn.cursor() as cur:
+        cur.execute("SELECT pg_try_advisory_lock(%s)", (LOCK_KEY,))
+        if not cur.fetchone()[0]:
+            sys.exit("Another likes fetcher is already running.")
+    return conn
+
+
+def main():
+    ap = argparse.ArgumentParser(description="Save who reacted to the scraped posts")
+    ap.add_argument("--once", action="store_true", help="stop when no post is left")
+    ap.add_argument("--limit", type=int, help="only this many posts")
+    ap.add_argument("--accounts", type=int, help="use only the first N accounts")
+    ap.add_argument("--retry-failed", action="store_true", help="retry failed posts")
+    args = ap.parse_args()
+
+    run_log.set_source("likes", "fetcher")
+    accounts = load_accounts()[:args.accounts]
+    if not accounts:
+        raise SystemExit("No usable account in fb_accounts.txt")
+    lock = only_one_copy()  # noqa: F841 - must stay referenced
+    returned = author_db.requeue_like_posts()
+    if returned:
+        say("-", f"{returned} unfinished posts from last time are pending again")
+    if args.retry_failed:
+        say("-", f"{author_db.requeue_like_posts(author_db.FAILED)} failed posts will be retried")
+    say("-", f"started with {len(accounts)} account(s). Ctrl+C to stop.")
+
+    run = Run(args.limit)
+    threads = [threading.Thread(target=Worker(a, run, args.once).work, daemon=True)
+               for a in accounts]
+    try:
+        for t in threads:
+            t.start()
+        while any(t.is_alive() for t in threads):
+            for t in threads:
+                t.join(timeout=1)
+    except KeyboardInterrupt:
+        print("\nstopping...", flush=True)
+        run.stop.set()
+        for t in threads:
+            t.join(timeout=40)
+    say("-", f"finished: {run.posts} posts, {run.people:,} people saved")
+    os._exit(0)
+
+
+if __name__ == "__main__":
+    main()

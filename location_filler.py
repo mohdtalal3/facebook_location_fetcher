@@ -2,10 +2,13 @@
 
 The scraping pipeline saves authors (counts, names, gender) WITHOUT doing
 any location lookups - that keeps scraping fast. This module works through
-the authors that were never looked up (location IS NULL):
+the pfbid authors that were never looked up (location IS NULL):
 
-    numeric - one request: the mobile profile page
     pfbid   - m.facebook.com gives the numeric id, even for walled profiles
+
+Numeric ids are SKIPPED for now (INCLUDE_NUMERIC = False): the client wants
+numeric ids first. Set it to True to also look up their location (one request:
+the mobile profile page).
 
       location found -> done (+ the profile link)
       nothing public -> no_location
@@ -38,6 +41,7 @@ from fb_location import LoginWall, get_location_mobile, pfbid_lookup
 import author_db
 import run_log
 
+INCLUDE_NUMERIC = False  # True = also look up the location of numeric ids
 FILL_WORKERS = 30      # parallel workers, one lookup each at a time
 BATCH_SIZE = 50        # profiles a worker saves in one go
 BATCH_PAUSE = (10, 20) # seconds a worker waits after each batch
@@ -128,9 +132,9 @@ def _worker(q, tag, stats, lock):
 
 
 def fill_pending(limit=None):
-    """One pass over every author without a location: pfbids first, then
-    numeric (only the first `limit` if given). Returns the count."""
-    numerics = author_db.authors_pending_numeric()
+    """One pass over every pfbid author without a location, then numeric ones
+    if INCLUDE_NUMERIC (only the first `limit` if given). Returns the count."""
+    numerics = author_db.authors_pending_numeric() if INCLUDE_NUMERIC else []
     pfbids = author_db.authors_pending_pfbids()
     waiting = (pfbids + numerics)[:limit]
     if not waiting:
@@ -141,7 +145,7 @@ def fill_pending(limit=None):
         q.put(uid)
     stats = {"found": 0, "none": 0, "login": 0, "resolved": 0, "total": len(waiting)}
     lock = threading.Lock()
-    _say(None, f"🧰 Location filler: {len(pfbids):,} pfbid then {len(numerics):,} numeric profiles waiting, "
+    _say(None, f"🧰 Location filler: {len(pfbids):,} pfbid and {len(numerics):,} numeric profiles waiting, "
                f"doing {len(waiting):,}, "
                f"{FILL_WORKERS} workers, batches of {BATCH_SIZE}")
     threads = [threading.Thread(target=_worker, args=(q, f"w{i + 1}", stats, lock),

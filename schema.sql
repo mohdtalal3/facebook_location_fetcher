@@ -108,3 +108,15 @@ CREATE TABLE IF NOT EXISTS source_summary (
     authors      INTEGER NOT NULL DEFAULT 0,
     refreshed_at TEXT
 );
+
+-- ---- likes (likes_fetcher.py) ----
+-- Comments and likes are counted apart, so a person can be either or both:
+--   authors.comment_count > 0  commented     authors.like_count > 0  reacted
+--   author_sources.sightings = comments      author_sources.likes = posts reacted to
+ALTER TABLE authors ADD COLUMN IF NOT EXISTS like_count INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE author_sources ADD COLUMN IF NOT EXISTS likes INTEGER NOT NULL DEFAULT 0;
+-- which posts have had their likes read (same numbers as status)
+ALTER TABLE scraped_posts ADD COLUMN IF NOT EXISTS like_status SMALLINT NOT NULL DEFAULT 0;
+ALTER TABLE scraped_posts ADD COLUMN IF NOT EXISTS like_attempts SMALLINT NOT NULL DEFAULT 0;
+CREATE INDEX IF NOT EXISTS idx_scraped_posts_likes
+    ON scraped_posts(like_attempts, scraped_at DESC) WHERE like_status = 0;
