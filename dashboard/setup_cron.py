@@ -95,9 +95,11 @@ BEGIN
          checked, matched, matched2)
     SELECT b.brand, COUNT(*),
            COUNT(*) FILTER (WHERE au.status = 'done'),
-           COUNT(*) FILTER (WHERE au.status IN ('pending', 'login_wall')),
+           COUNT(*) FILTER (WHERE au.user_id LIKE 'pfbid%'
+                              AND au.status NOT IN ('pfbid_failed', 'login_wall')),
            COUNT(*) FILTER (WHERE au.status = 'no_location'),
-           COUNT(*) FILTER (WHERE au.status = 'pfbid_failed'),
+           COUNT(*) FILTER (WHERE au.user_id LIKE 'pfbid%'
+                              AND au.status IN ('pfbid_failed', 'login_wall')),
            COUNT(*) FILTER (WHERE au.user_id NOT LIKE 'pfbid%'),
            (SELECT COUNT(*) FROM sources s2 WHERE LOWER(s2.brand) = b.brand),
            COALESCE(SUM(au.comment_count), 0),

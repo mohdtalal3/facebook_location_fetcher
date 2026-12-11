@@ -8,6 +8,7 @@
   </div>
 </header>
 
+{% set resolved_pct = (100 * stats.numeric_ids / stats.total)|round(1) if stats.total else 0 %}
 <section class="stat-grid">
   <div class="card stat">
     <span class="stat-label">Total authors</span>
@@ -17,28 +18,23 @@
   <div class="card stat">
     <span class="stat-label">Numeric ID</span>
     <span class="stat-value">{{ stats.numeric_ids|fmt_num }}</span>
-    <span class="stat-hint">authors with a numeric Facebook ID</span>
-  </div>
-  <div class="card stat">
-    <span class="stat-label">Done</span>
-    <span class="stat-value">{{ stats.done|fmt_num }}</span>
-    <span class="stat-hint">location found &middot; {{ coverage }}%</span>
-    <div class="meter"><div class="meter-fill" style="width: {{ coverage }}%"></div></div>
+    <span class="stat-hint">resolved &middot; {{ resolved_pct }}%</span>
+    <div class="meter"><div class="meter-fill" style="width: {{ resolved_pct }}%"></div></div>
   </div>
   <div class="card stat">
     <span class="stat-label">Pending</span>
     <span class="stat-value">{{ stats.pending|fmt_num }}</span>
-    <span class="stat-hint">in the filler queue</span>
+    <span class="stat-hint">waiting for a numeric ID</span>
   </div>
   <div class="card stat">
-    <span class="stat-label">No location</span>
-    <span class="stat-value">{{ stats.no_location|fmt_num }}</span>
-    <span class="stat-hint">checked &mdash; nothing public</span>
-  </div>
-  <div class="card stat">
-    <span class="stat-label">Pfbid failed</span>
+    <span class="stat-label">Not resolved</span>
     <span class="stat-value">{{ stats.pfbid_failed|fmt_num }}</span>
-    <span class="stat-hint">login-walled &mdash; retryable</span>
+    <span class="stat-hint">tried, no numeric ID yet</span>
+  </div>
+  <div class="card stat">
+    <span class="stat-label">With location</span>
+    <span class="stat-value">{{ stats.done|fmt_num }}</span>
+    <span class="stat-hint">location found</span>
   </div>
 </section>
 
@@ -46,19 +42,19 @@
   <div class="card-head"><h2>Brand performance</h2></div>
     <table class="table">
       <thead>
-        <tr><th>Brand</th><th class="num">Sources</th><th class="num">Authors</th><th class="num">Done</th><th class="num">Pending</th><th class="num">No location</th><th class="num">Pfbid failed</th><th>Done share</th></tr>
+        <tr><th>Brand</th><th class="num">Sources</th><th class="num">Authors</th><th class="num">Numeric ID</th><th class="num">Pending</th><th class="num">Not resolved</th><th class="num">With location</th><th>Resolved share</th></tr>
       </thead>
       <tbody>
         {% for b in per_brand %}
-        {% set pct = (100 * b.done / b.authors)|round(1) if b.authors else 0 %}
+        {% set pct = (100 * b.numeric_ids / b.authors)|round(1) if b.authors else 0 %}
         <tr>
           <td><span class="brand-tag">{{ b.brand|capitalize }}</span></td>
           <td class="num">{{ b.sources }}</td>
-          <td class="num strong">{{ b.authors|fmt_num }}</td>
-          <td class="num">{{ b.done|fmt_num }}</td>
+          <td class="num">{{ b.authors|fmt_num }}</td>
+          <td class="num strong">{{ b.numeric_ids|fmt_num }}</td>
           <td class="num">{{ b.pending|fmt_num }}</td>
-          <td class="num">{{ b.no_location|fmt_num }}</td>
           <td class="num">{{ b.pfbid_failed|fmt_num }}</td>
+          <td class="num">{{ b.done|fmt_num }}</td>
           <td>
             <div class="meter"><div class="meter-fill" style="width: {{ pct }}%"></div></div>
             <span class="pct">{{ pct }}%</span>
