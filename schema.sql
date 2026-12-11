@@ -97,6 +97,7 @@ CREATE TABLE IF NOT EXISTS brand_summary (
     comments     BIGINT  NOT NULL DEFAULT 0,
     refreshed_at TEXT
 );
+ALTER TABLE brand_summary ADD COLUMN IF NOT EXISTS likes BIGINT NOT NULL DEFAULT 0;
 
 -- per-source author counts for the dashboard Sources card
 -- (same refresh cycle as brand_summary)

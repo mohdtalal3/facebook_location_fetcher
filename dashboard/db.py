@@ -43,11 +43,11 @@ def _q(sql, params=None):
 def brand_stats():
     """Per-brand rows from brand_summary (kept fresh by pg_cron)."""
     rows = _q("""SELECT brand, authors, done, pending, no_location,
-                        pfbid_failed, numeric_ids, sources, comments
+                        pfbid_failed, numeric_ids, sources, comments, likes
                  FROM brand_summary ORDER BY authors DESC""")
     return [{"brand": r[0], "authors": r[1], "done": r[2], "pending": r[3],
              "no_location": r[4], "pfbid_failed": r[5], "numeric_ids": r[6],
-             "sources": r[7], "comments": r[8]} for r in rows]
+             "sources": r[7], "comments": r[8], "likes": r[9]} for r in rows]
 
 
 def summarize(rows):
@@ -60,6 +60,7 @@ def summarize(rows):
         "pfbid_failed": sum(r["pfbid_failed"] for r in rows),
         "numeric_ids": sum(r["numeric_ids"] for r in rows),
         "comments": sum(r["comments"] for r in rows),
+        "likes": sum(r["likes"] for r in rows),
     }
 
 

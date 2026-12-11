@@ -57,6 +57,7 @@ CREATE TABLE IF NOT EXISTS match_log (
     matched INTEGER NOT NULL
 );
 ALTER TABLE match_log ADD COLUMN IF NOT EXISTS matched2 INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE brand_summary ADD COLUMN IF NOT EXISTS likes BIGINT NOT NULL DEFAULT 0;
 ALTER TABLE brand_summary ADD COLUMN IF NOT EXISTS checked INTEGER NOT NULL DEFAULT 0;
 ALTER TABLE brand_summary ADD COLUMN IF NOT EXISTS matched INTEGER NOT NULL DEFAULT 0;
 ALTER TABLE brand_summary ADD COLUMN IF NOT EXISTS matched2 INTEGER NOT NULL DEFAULT 0;
@@ -91,7 +92,7 @@ BEGIN
 
     DELETE FROM brand_summary;
     INSERT INTO brand_summary
-        (brand, authors, done, pending, no_location, pfbid_failed, numeric_ids, sources, comments, refreshed_at,
+        (brand, authors, done, pending, no_location, pfbid_failed, numeric_ids, sources, comments, likes, refreshed_at,
          checked, matched, matched2)
     SELECT b.brand, COUNT(*),
            COUNT(*) FILTER (WHERE au.status = 'done'),
@@ -103,6 +104,7 @@ BEGIN
            COUNT(*) FILTER (WHERE au.user_id NOT LIKE 'pfbid%'),
            (SELECT COUNT(*) FROM sources s2 WHERE LOWER(s2.brand) = b.brand),
            COALESCE(SUM(au.comment_count), 0),
+           COALESCE(SUM(au.like_count), 0),
            to_char(now(), 'YYYY-MM-DD"T"HH24:MI:SS'),
            COUNT(au.matched), COUNT(*) FILTER (WHERE au.matched),
            COUNT(*) FILTER (WHERE au.matched2)
