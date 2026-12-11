@@ -39,6 +39,7 @@ from fb_location_filler_cookie import (MAX_FAILS, REST_TIME,
 
 RATE_LIMIT_PAUSE = 3 * 60  # one account, after a rate-limit reply
 PAGE_DELAY = likes_scraper.PAGE_DELAY  # seconds between two pages / posts
+BATCH = 50                             # posts one account takes from the database at a time
 EMPTY_WAIT = 60                        # seconds before looking for new posts again
 LOCK_KEY = 726002                      # advisory lock: one likes fetcher at a time
 
@@ -77,6 +78,7 @@ class Worker:
     def __init__(self, account, run, once):
         self.account, self.run, self.once = account, run, once
         self.tag = account.tag
+        self.queue = []  # posts taken from the database, not read yet
         self.next_rest = time.time() + random.uniform(*RUN_BEFORE_REST)
 
     def pause(self):
@@ -122,16 +124,29 @@ class Worker:
         except Exception as e:
             say(self.tag, f"🚫 account not usable: {run_log.mask(e)[:100]}")
             return
+        try:
+            self.loop(login)
+        finally:  # posts taken but never started go back to the others
+            for post in self.queue:
+                try:
+                    author_db.release_like_post(post[0])
+                except Exception as e:
+                    run_log.log(f"could not release {post[0]}: {e}")
+            self.queue = []
+
+    def loop(self, login):
         fails = 0
         while not self.run.stop.is_set() and self.run.take():
             post = None
             try:
-                post = author_db.claim_like_post()
-                if not post:
+                if not self.queue:
+                    self.queue = author_db.claim_like_posts(BATCH)
+                if not self.queue:
                     if self.once or self.run.left is not None:
                         break
                     self.run.stop.wait(EMPTY_WAIT)
                     continue
+                post = self.queue.pop(0)
                 people = self.read_post(login, *post)
                 if people is None:
                     author_db.release_like_post(post[0])

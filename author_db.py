@@ -684,17 +684,19 @@ def queue_size(status=PENDING):
 # Likes (likes_fetcher.py): the same posts as comments, with their own status
 # ---------------------------------------------------------------------------
 @_retryable
-def claim_like_post():
-    """Take the newest post whose likes were not read yet (retries last) and
-    mark it processing. Returns (post_id, source_id) or None."""
+def claim_like_posts(count):
+    """Take up to `count` of the oldest posts whose likes were not read yet
+    (retries last) and mark them processing, in one query.
+    Returns [(post_id, source_id)]."""
     def work(cur):
         cur.execute(
-            "UPDATE scraped_posts SET like_status = %s WHERE post_id = ("
+            "UPDATE scraped_posts SET like_status = %s WHERE post_id IN ("
             "  SELECT post_id FROM scraped_posts "
             "  WHERE like_status = 0 AND source_id IS NOT NULL "
-            "  ORDER BY like_attempts, scraped_at DESC LIMIT 1 FOR UPDATE SKIP LOCKED) "
-            "RETURNING post_id, source_id", (PROCESSING,))
-        return cur.fetchone()
+            "  ORDER BY like_attempts, scraped_at ASC LIMIT %s FOR UPDATE SKIP LOCKED) "
+            "RETURNING post_id, source_id, scraped_at, like_attempts", (PROCESSING, count))
+        rows = sorted(cur.fetchall(), key=lambda r: (r[3], r[2]))  # keep the order
+        return [(r[0], r[1]) for r in rows]
     return _transaction(work)
 
 

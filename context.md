@@ -126,7 +126,7 @@ Facebook sends a non-pfbid one.
 
 ### likes_fetcher.py (logged in, accounts + proxies from fb_accounts.txt)
 ```
-one post per account at a time, newest first (scraped_posts.like_status 0)
+one post per account at a time, oldest first (scraped_posts.like_status 0)
 post's reaction id read logged out, then the full list, 10 people per request
 (Facebook caps it at 10), 2-4s between pages, rest 5-10 min every 30-40 min
 a post is saved when its list is complete, in ONE transaction (never double
