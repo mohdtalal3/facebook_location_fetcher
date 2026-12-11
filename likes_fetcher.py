@@ -33,10 +33,11 @@ import likes_scraper
 import run_log
 from author_pipeline import _split_name
 from fb_location import norm_profile_url
-from fb_location_filler_cookie import (MAX_FAILS, RATE_LIMIT_PAUSE, REST_TIME,
+from fb_location_filler_cookie import (MAX_FAILS, REST_TIME,
                                        RUN_BEFORE_REST, LoggedOut, RateLimited,
                                        load_accounts)
 
+RATE_LIMIT_PAUSE = 3 * 60  # one account, after a rate-limit reply
 PAGE_DELAY = likes_scraper.PAGE_DELAY  # seconds between two pages / posts
 EMPTY_WAIT = 60                        # seconds before looking for new posts again
 LOCK_KEY = 726002                      # advisory lock: one likes fetcher at a time

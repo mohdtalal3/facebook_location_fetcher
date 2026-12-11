@@ -35,7 +35,7 @@ LIST_DOC_ID = "29771866012403077"     # CometUFIReactionsDialogTabContentRefetch
 DIALOG_DOC_ID = "28949165141359436"   # CometUFIReactionsDialogQuery
 TOOLTIP_DOC_ID = "26417294487963485"  # CometUFIReactionIconTooltipContentQuery
 
-PAGE_DELAY = (2, 4)  # seconds between two pages when logged in
+PAGE_DELAY = (1, 2)  # seconds between two pages when logged in
 
 REACTIONS = {
     "LIKE": "1635855486666999",
