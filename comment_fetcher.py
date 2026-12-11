@@ -41,7 +41,7 @@ def process(post_id, post_type, source_id):
     the attempt failed (the post is retried later)."""
     run_log.set_source(post_type, source_id or "unknown")
     try:
-        comments, post_info = fetch_comments_for_post(post_id)
+        comments, post_info = fetch_comments_for_post(post_id, source_id=source_id)
         if post_info is None:
             # Facebook sent no post at all (blocked or removed), which is
             # not the same as a post that simply has no comments

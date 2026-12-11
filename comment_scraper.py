@@ -3,6 +3,8 @@ import json
 import time
 import os
 import base64
+import re
+from curl_cffi import requests as curl_requests
 from dotenv import load_dotenv
 import run_log
 
@@ -287,8 +289,7 @@ def extract_post_info(node_v2):
 def parse_dialog_comments(j):
     """Extract the comments block from a CometSinglePostDialogContentQuery response."""
     return (
-        j.get("data", {})
-         .get("node_v2", {})
+        (j.get("data", {}).get("node_v2") or {})
          .get("comet_sections", {})
          .get("feedback", {})
          .get("story", {})
@@ -344,7 +345,30 @@ def collect_comments(comments_block, results):
     return bool(page_info.get("end_cursor"))
 
 
-def fetch_comments(story_id, cookies=None):
+def find_story_id(source_id, post_id):
+    """The post's real storyID, read from its public page. Needed when the
+    guessed one gets nothing: for some posts (events, profile picture updates,
+    reels...) the last part is not the post id. None if the page has none."""
+    for url in (f"https://www.facebook.com/{source_id}/posts/{post_id}",
+                f"https://www.facebook.com/groups/{source_id}/posts/{post_id}"):
+        try:
+            html = curl_requests.get(url, impersonate="chrome124", proxies=PROXIES,
+                                     timeout=30).text
+        except Exception as e:
+            run_log.log(f"  ⚠️ Could not open the post page: {run_log.mask(e)[:80]}")
+            continue
+        for encoded in set(re.findall(r'"(UzpfS[A-Za-z0-9+/=]+)"', html)):
+            try:
+                parts = base64.b64decode(encoded + "==").decode().split(":")
+            except ValueError:
+                continue
+            # S:_I<owner>:<post_id>:<number>
+            if len(parts) == 4 and parts[2] == str(post_id) and parts[3].isdigit():
+                return encoded
+    return None
+
+
+def fetch_comments(story_id, cookies=None, source_id=None):
     results = []
     response_count = 0
     post_info = None
@@ -353,6 +377,7 @@ def fetch_comments(story_id, cookies=None):
     has_more = True
 
     story_id = normalize_story_id(story_id, cookies)
+    looked_up = False
 
     while has_more:
         if feedback_id is None:
@@ -375,6 +400,13 @@ def fetch_comments(story_id, cookies=None):
 
         if feedback_id is None:
             node_v2 = j.get("data", {}).get("node_v2") or {}
+            if not node_v2 and source_id and not looked_up:
+                looked_up = True
+                post_id = base64.b64decode(story_id).decode().split(":")[2]
+                real_id = find_story_id(source_id, post_id)
+                if real_id:
+                    story_id = real_id
+                    continue
             if node_v2:
                 # Real (pfbid-based) feedback id needed for pagination + post info
                 feedback_id = (

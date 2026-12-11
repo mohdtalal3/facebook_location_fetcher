@@ -17,7 +17,7 @@ COMMENT_WORKERS = 30  # parallel posts whose comments are fetched at once
 LOCATION_WORKERS = 10  # parallel /about lookups for new authors
 
 
-def fetch_comments_for_post(post_id, cookies=None, enrich_authors=False):
+def fetch_comments_for_post(post_id, cookies=None, enrich_authors=False, source_id=None):
     """Fetch all comments and replies for a given post_id."""
     import base64
 
@@ -25,7 +25,7 @@ def fetch_comments_for_post(post_id, cookies=None, enrich_authors=False):
     run_log.log(f"  Fetching comments for post {post_id}...")
 
     all_data = []
-    comments, post_info = fetch_comments(feedback_id, cookies=cookies)
+    comments, post_info = fetch_comments(feedback_id, cookies=cookies, source_id=source_id)
 
     for c in comments:
         c["replies"] = fetch_replies(c, cookies=cookies)
@@ -124,7 +124,7 @@ def _process_single_post(post, post_type, cookies, source_id=None):
         return {}
 
     try:
-        comments, _ = fetch_comments_for_post(post_id, cookies=cookies)
+        comments, _ = fetch_comments_for_post(post_id, cookies=cookies, source_id=source_id)
     except Exception as e:
         run_log.log(f"  ❌ Error fetching comments for {post_id}: {e}")
         return {}
