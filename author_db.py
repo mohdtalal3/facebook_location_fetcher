@@ -179,10 +179,11 @@ def known_user_ids():
 
 
 @_retryable
-def authors_pending_pfbids():
-    """Author ids still stored under a pfbid key AND never attempted."""
+def authors_pending_pfbids(limit=None):
+    """Pfbid authors never looked up (location IS NULL), most active first."""
     return [r[0] for r in fetch_all(
-        "SELECT user_id FROM authors WHERE user_id LIKE 'pfbid%' AND location IS NULL")]
+        "SELECT user_id FROM authors WHERE user_id LIKE 'pfbid%%' AND location IS NULL "
+        "ORDER BY comment_count DESC LIMIT %s", (limit,))]
 
 
 @_retryable
@@ -228,14 +229,13 @@ def save_lookups(rows):
     rows: [(user_id, outcome, location, profile_url)] where outcome is
       "found"  -> location, status done
       "none"   -> location '', status no_location (final)
-      "login"  -> location '', status stays 'pending': the logged-out filler
-                  (location IS NULL) skips it, the AdsPower filler
-                  (location = '') picks it up
+      "login"  -> location '', status login_wall: only readable logged in
+                  (fb_location_filler_cookie.py --walled)
     A profile link is only ever added, never blanked."""
     if not rows:
         return
     now = _now()
-    status = {"found": "done", "none": "no_location", "login": ""}
+    status = {"found": "done", "none": "no_location", "login": "login_wall"}
     values = sorted((u, loc or "", status[o], url or "", now) for u, o, loc, url in rows)
 
     def work(cur):
@@ -244,11 +244,82 @@ def save_lookups(rows):
                     'ORDER BY user_id COLLATE "C" FOR UPDATE', ([v[0] for v in values],))
         psycopg2.extras.execute_values(cur, """
             UPDATE authors a SET location = v.location,
-                   status = CASE WHEN v.status = '' THEN a.status ELSE v.status END,
+                   status = v.status,
                    profile_url = COALESCE(NULLIF(v.url, ''), a.profile_url),
                    updated_at = v.now
             FROM (VALUES %s) AS v(user_id, location, status, url, now)
             WHERE a.user_id = v.user_id""", values)
+    _transaction(work)
+
+
+@_retryable
+def save_pfbids(rows):
+    """Save a batch of logged-out pfbid lookups in ONE transaction.
+    rows: [(pfbid, numeric_id or None, location, status, profile_url)]
+    With a numeric id the pfbid row is moved into the numeric row (counts and
+    sources added up). A location already saved there is never erased."""
+    if not rows:
+        return
+    now = _now()
+    unknown = [r[0] for r in rows if not r[1]]
+    found = [(p, n, loc or "", st, url or "") for p, n, loc, st, url in rows if n]
+
+    def work(cur):
+        keys = sorted({r[0] for r in rows} | {r[1] for r in found})
+        cur.execute("SELECT user_id FROM authors WHERE user_id = ANY(%s) "
+                    'ORDER BY user_id COLLATE "C" FOR UPDATE', (keys,))
+        if unknown:  # no id given: the pfbid row itself waits for a login
+            cur.execute("UPDATE authors SET location = '', status = 'login_wall', "
+                        "updated_at = %s WHERE user_id = ANY(%s)", (now, unknown))
+        if not found:
+            return
+        psycopg2.extras.execute_values(cur,
+            "INSERT INTO pfbid_map (pfbid, numeric_id) VALUES %s "
+            "ON CONFLICT (pfbid) DO UPDATE SET numeric_id = EXCLUDED.numeric_id",
+            [(r[0], r[1]) for r in found])
+        values = ",".join(cur.mogrify("(%s,%s,%s,%s,%s)", r).decode() for r in found)
+        v = f"(VALUES {values}) AS v(pfbid, numeric_id, location, status, url)"
+        # the first statement takes a parameter, so a literal % must be doubled
+        v_escaped = v.replace("%", "%%")
+        # GROUP BY: two pfbids of one person can land in the same batch
+        cur.execute(f"""
+            INSERT INTO authors (user_id, first_name, last_name, gender, location, status,
+                                 last_comment_date, comment_count, updated_at, profile_url)
+            SELECT v.numeric_id, MAX(o.first_name), MAX(o.last_name), MAX(o.gender),
+                   MAX(v.location),
+                   CASE WHEN MAX(v.location) <> '' THEN 'done' ELSE MIN(v.status) END,
+                   MAX(o.last_comment_date), SUM(o.comment_count), %s,
+                   COALESCE(NULLIF(MAX(v.url), ''), MAX(o.profile_url))
+            FROM {v_escaped} JOIN authors o ON o.user_id = v.pfbid
+            GROUP BY v.numeric_id
+            ON CONFLICT (user_id) DO UPDATE SET
+                comment_count = authors.comment_count + EXCLUDED.comment_count,
+                first_name = COALESCE(authors.first_name, EXCLUDED.first_name),
+                last_name  = COALESCE(authors.last_name,  EXCLUDED.last_name),
+                gender     = COALESCE(authors.gender,     EXCLUDED.gender),
+                location   = COALESCE(NULLIF(authors.location, ''), EXCLUDED.location),
+                status     = CASE
+                    WHEN COALESCE(authors.location, '') <> '' THEN authors.status
+                    WHEN EXCLUDED.location <> '' THEN 'done'
+                    WHEN authors.status = 'no_location' THEN authors.status
+                    ELSE EXCLUDED.status END,
+                last_comment_date = GREATEST(authors.last_comment_date, EXCLUDED.last_comment_date),
+                profile_url = COALESCE(EXCLUDED.profile_url, authors.profile_url),
+                updated_at = EXCLUDED.updated_at""", (now,))
+        cur.execute(f"""
+            INSERT INTO author_sources (user_id, source_id, first_seen, last_seen,
+                                        sightings, interaction)
+            SELECT v.numeric_id, s.source_id, MIN(s.first_seen), MAX(s.last_seen),
+                   SUM(s.sightings), MAX(s.interaction)
+            FROM {v} JOIN author_sources s ON s.user_id = v.pfbid
+            GROUP BY v.numeric_id, s.source_id
+            ON CONFLICT (user_id, source_id) DO UPDATE SET
+                first_seen = LEAST(author_sources.first_seen, EXCLUDED.first_seen),
+                last_seen  = GREATEST(author_sources.last_seen, EXCLUDED.last_seen),
+                sightings  = author_sources.sightings + EXCLUDED.sightings""")
+        pfbids = [r[0] for r in found]
+        cur.execute("DELETE FROM author_sources WHERE user_id = ANY(%s)", (pfbids,))
+        cur.execute("DELETE FROM authors WHERE user_id = ANY(%s)", (pfbids,))
     _transaction(work)
 
 
@@ -374,7 +445,7 @@ def merge_author(old_id, new_id, location=None):
         conn = _get_conn()
         cur = conn.cursor()
         cur.execute(
-            "SELECT first_name, last_name, gender, comment_count, last_comment_date "
+            "SELECT first_name, last_name, gender, comment_count, last_comment_date, profile_url "
             "FROM authors WHERE user_id = %s",
             (old_id,),
         )
@@ -389,8 +460,8 @@ def merge_author(old_id, new_id, location=None):
         cur.execute(
             """
             INSERT INTO authors (user_id, first_name, last_name, gender, location, status,
-                                 last_comment_date, comment_count, updated_at)
-            VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s)
+                                 last_comment_date, comment_count, updated_at, profile_url)
+            VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
             ON CONFLICT (user_id) DO UPDATE SET
                 comment_count = authors.comment_count + EXCLUDED.comment_count,
                 first_name = COALESCE(authors.first_name, EXCLUDED.first_name),
@@ -400,11 +471,12 @@ def merge_author(old_id, new_id, location=None):
                 status     = CASE WHEN EXCLUDED.location IS NOT NULL AND EXCLUDED.location != ''
                                       THEN 'done' ELSE authors.status END,
                 last_comment_date = GREATEST(authors.last_comment_date, EXCLUDED.last_comment_date),
+                profile_url = COALESCE(authors.profile_url, EXCLUDED.profile_url),
                 updated_at = EXCLUDED.updated_at
             """,
             (new_id, old[0], old[1], old[2], location,
              "done" if location else "pending", old[4], old[3],
-             datetime.now().isoformat(timespec="seconds")),
+             datetime.now().isoformat(timespec="seconds"), old[5]),
         )
         _migrate_author_sources(cur, old_id, new_id)
         cur.execute("DELETE FROM authors WHERE user_id = %s", (old_id,))
@@ -423,10 +495,10 @@ def _write_author_counts(cur, counts, locations=None):
                      if last_ts else None)
         rows.append((uid, info.get("first_name"), info.get("last_name"),
                      info.get("gender"), location, last_date,
-                     info.get("count", 0), now))
+                     info.get("count", 0), now, info.get("profile_url")))
     psycopg2.extras.execute_values(cur, """
         INSERT INTO authors (user_id, first_name, last_name, gender, location,
-                             last_comment_date, comment_count, updated_at, status)
+                             last_comment_date, comment_count, updated_at, profile_url, status)
         VALUES %s
         ON CONFLICT (user_id) DO UPDATE SET
             comment_count = authors.comment_count + EXCLUDED.comment_count,
@@ -435,9 +507,10 @@ def _write_author_counts(cur, counts, locations=None):
             gender     = COALESCE(authors.gender,     EXCLUDED.gender),
             location   = COALESCE(NULLIF(EXCLUDED.location, ''), authors.location),
             last_comment_date = GREATEST(authors.last_comment_date, EXCLUDED.last_comment_date),
+            profile_url = COALESCE(authors.profile_url, EXCLUDED.profile_url),
             updated_at = EXCLUDED.updated_at
     """, rows,
-        template="(%s, %s, %s, %s, %s, %s, %s, %s, 'pending')")
+        template="(%s, %s, %s, %s, %s, %s, %s, %s, %s, 'pending')")
 
 
 @_retryable
@@ -591,6 +664,8 @@ def save_post_result(post_id, counts, source_id):
                 info = merged.pop(pfbid)
                 if numeric in merged:
                     merged[numeric]["count"] += info["count"]
+                    merged[numeric]["profile_url"] = (merged[numeric].get("profile_url")
+                                                      or info.get("profile_url"))
                 else:
                     merged[numeric] = info
         _write_author_counts(cur, merged)

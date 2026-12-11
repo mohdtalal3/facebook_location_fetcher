@@ -9,7 +9,7 @@ from collections import defaultdict
 from concurrent.futures import ThreadPoolExecutor
 
 from comment_scraper import fetch_comments, fetch_replies
-from fb_location import get_location_about, resolve_pfbid
+from fb_location import get_location_about, norm_profile_url, resolve_pfbid
 import author_db
 import run_log
 
@@ -49,7 +49,7 @@ def _split_name(name):
     return parts[0], (parts[1] if len(parts) > 1 else None)
 
 
-def _count_author(counts, author_id, author_name, gender, created_time=None):
+def _count_author(counts, author_id, author_name, gender, created_time=None, url=None):
     if not author_id:
         return
     info = counts[author_id]
@@ -59,6 +59,8 @@ def _count_author(counts, author_id, author_name, gender, created_time=None):
         info["last_name"] = last
         info["gender"] = (gender or "").lower() or None
     info["count"] += 1
+    if not info.get("profile_url"):  # often missing; pfbid links are not kept
+        info["profile_url"] = norm_profile_url(url)
     # track the LATEST comment date seen for this author
     if created_time:
         ts = int(created_time)
@@ -92,9 +94,9 @@ def _aggregate(comments):
     counts = defaultdict(lambda: {"first_name": None, "last_name": None, "gender": None,
                                   "count": 0, "last_comment_ts": 0})
     for c in comments:
-        _count_author(counts, c.get("author_id"), c.get("author"), c.get("gender"), c.get("created_time"))
+        _count_author(counts, c.get("author_id"), c.get("author"), c.get("gender"), c.get("created_time"), c.get("author_url"))
         for r in c.get("replies", []):
-            _count_author(counts, r.get("author_id"), r.get("author"), r.get("gender"), r.get("created_time"))
+            _count_author(counts, r.get("author_id"), r.get("author"), r.get("gender"), r.get("created_time"), r.get("author_url"))
     return counts
 
 

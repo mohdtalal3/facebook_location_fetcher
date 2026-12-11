@@ -95,7 +95,7 @@ BEGIN
          checked, matched, matched2)
     SELECT b.brand, COUNT(*),
            COUNT(*) FILTER (WHERE au.status = 'done'),
-           COUNT(*) FILTER (WHERE au.status = 'pending'),
+           COUNT(*) FILTER (WHERE au.status IN ('pending', 'login_wall')),
            COUNT(*) FILTER (WHERE au.status = 'no_location'),
            COUNT(*) FILTER (WHERE au.status = 'pfbid_failed'),
            COUNT(*) FILTER (WHERE au.user_id NOT LIKE 'pfbid%'),

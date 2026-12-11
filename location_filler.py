@@ -2,15 +2,18 @@
 
 The scraping pipeline saves authors (counts, names, gender) WITHOUT doing
 any location lookups - that keeps scraping fast. This module works through
-the numeric authors that were never looked up (location IS NULL):
+the authors that were never looked up (location IS NULL):
 
-    one request each: the mobile profile page
+    numeric - one request: the mobile profile page
+    pfbid   - m.facebook.com gives the numeric id, even for walled profiles
+
       location found -> done (+ the profile link)
-      login wall     -> stays 'pending' for the AdsPower filler (logged in)
-      nothing        -> no_location
+      nothing public -> no_location
+      login wall     -> login_wall (the numeric id is still saved)
 
-pfbid rows are NOT touched here (a logged-out lookup mostly fails on them);
-the AdsPower filler (ads_power_filler.py) resolves them logged in.
+Walled profiles can be done later, logged in:
+    python3 fb_location_filler_cookie.py --walled
+A network error saves nothing, so the profile is tried again next pass.
 
 Like the AdsPower filler: FILL_WORKERS workers, each takes the next waiting
 profile from a shared queue, looks it up one by one, saves its BATCH_SIZE
@@ -24,17 +27,18 @@ Location states:
 Run automatically as a daemon thread from the GUI/CLI, or standalone:
     python3 location_filler.py          # continuous
     python3 location_filler.py --once   # single pass
+    python3 location_filler.py --limit 500   # only the first 500, then exit
 """
 import queue
 import random
 import threading
 import time
 
-from fb_location import LoginWall, get_location_mobile
+from fb_location import LoginWall, get_location_mobile, pfbid_lookup
 import author_db
 import run_log
 
-FILL_WORKERS = 10      # parallel workers, one lookup each at a time
+FILL_WORKERS = 30      # parallel workers, one lookup each at a time
 BATCH_SIZE = 50        # profiles a worker saves in one go
 BATCH_PAUSE = (10, 20) # seconds a worker waits after each batch
 PASS_INTERVAL = 20     # seconds between passes
@@ -49,38 +53,55 @@ def _say(tag, msg):
 
 
 def _lookup(uid):
-    """One profile. Returns (outcome, location, profile_url) with outcome
-    "found", "none" (no location) or "login" (needs the logged-in filler)."""
-    try:
-        res = get_location_mobile(uid)
-    except LoginWall:
-        return "login", "", None
-    except Exception:
-        return "none", "", None
+    """One profile. Returns (uid, outcome, location, profile_url, numeric_id)
+    with outcome "found", "none" (no location) or "login" (walled), or None if
+    the request failed (nothing is saved)."""
+    pfbid = uid.startswith("pfbid")
+    for attempt in (1, 2):
+        try:
+            res = pfbid_lookup(uid) if pfbid else get_location_mobile(uid)
+        except LoginWall:
+            return uid, "login", "", None, None
+        except Exception as e:
+            if attempt == 2:
+                run_log.log(f"⚠️ {uid[:25]}: {run_log.mask(e)[:80]}")
+                return None
+            continue
+        # a pfbid sent to login with no id: try once more from a fresh IP
+        if not (pfbid and not res["id"] and attempt == 1):
+            break
     loc = res.get("current_city") or res.get("hometown") or ""
-    return ("found" if loc else "none"), loc, res.get("profile_url")
+    outcome = "found" if loc else "login" if res.get("walled") else "none"
+    return uid, outcome, loc, res.get("profile_url"), res["id"] if pfbid else None
 
 
 def _push(buffer, tag, stats, lock):
-    """Save one worker's batch in one transaction. On failure the profiles
-    keep location NULL, so the next pass tries them again."""
+    """Save one worker's batch. On failure the profiles keep location NULL,
+    so the next pass tries them again."""
     if not buffer:
         return
+    status = {"found": "done", "none": "no_location", "login": "login_wall"}
+    numerics = [r[:4] for r in buffer if not r[0].startswith("pfbid")]
+    pfbids = [(uid, num, loc, status[o], url) for uid, o, loc, url, num in buffer
+              if uid.startswith("pfbid")]
     try:
-        author_db.save_lookups(buffer)
+        author_db.save_lookups(numerics)
+        author_db.save_pfbids(pfbids)
     except Exception as e:
         _say(tag, f"⚠️ DB write failed ({str(e)[:60]}) - {len(buffer)} profiles retried next pass")
         return
     got = {"found": 0, "none": 0, "login": 0}
-    for _, outcome, _, _ in buffer:
-        got[outcome] += 1
+    for row in buffer:
+        got[row[1]] += 1
+    resolved = sum(1 for r in pfbids if r[1])
     with lock:
         for k, v in got.items():
             stats[k] += v
-        stats["batches"] += 1
+        stats["resolved"] += resolved
         done = stats["found"] + stats["none"] + stats["login"]
     _say(tag, f"  📦 batch saved: {got['found']} location, {got['none']} none, "
-              f"{got['login']} need login ({done:,} of {stats['total']:,} done)")
+              f"{got['login']} login wall, {resolved} pfbid resolved "
+              f"({done:,} of {stats['total']:,} done)")
 
 
 def _worker(q, tag, stats, lock):
@@ -92,8 +113,9 @@ def _worker(q, tag, stats, lock):
                 uid = q.get_nowait()
             except queue.Empty:
                 break
-            outcome, loc, url = _lookup(uid)
-            buffer.append((uid, outcome, loc, url))
+            row = _lookup(uid)
+            if row:
+                buffer.append(row)
             if len(buffer) >= BATCH_SIZE:
                 _push(buffer, tag, stats, lock)
                 buffer = []
@@ -105,18 +127,22 @@ def _worker(q, tag, stats, lock):
         _push(buffer, tag, stats, lock)  # whatever is left (also on Ctrl+C)
 
 
-def fill_pending():
-    """One pass over every numeric author without a location. Returns the count."""
+def fill_pending(limit=None):
+    """One pass over every author without a location: pfbids first, then
+    numeric (only the first `limit` if given). Returns the count."""
     numerics = author_db.authors_pending_numeric()
-    if not numerics:
+    pfbids = author_db.authors_pending_pfbids()
+    waiting = (pfbids + numerics)[:limit]
+    if not waiting:
         return 0
     run_log.set_source("filler", "locations")
     q = queue.Queue()
-    for uid in numerics:
+    for uid in waiting:
         q.put(uid)
-    stats = {"found": 0, "none": 0, "login": 0, "batches": 0, "total": len(numerics)}
+    stats = {"found": 0, "none": 0, "login": 0, "resolved": 0, "total": len(waiting)}
     lock = threading.Lock()
-    _say(None, f"🧰 Location filler: {len(numerics):,} numeric profiles waiting, "
+    _say(None, f"🧰 Location filler: {len(pfbids):,} pfbid then {len(numerics):,} numeric profiles waiting, "
+               f"doing {len(waiting):,}, "
                f"{FILL_WORKERS} workers, batches of {BATCH_SIZE}")
     threads = [threading.Thread(target=_worker, args=(q, f"w{i + 1}", stats, lock),
                                 daemon=True, name=f"filler-{i + 1}")
@@ -126,8 +152,8 @@ def fill_pending():
     for t in threads:
         t.join()
     _say(None, f"🧰 Pass finished: {stats['found']:,} location, {stats['none']:,} none, "
-               f"{stats['login']:,} need login")
-    return len(numerics)
+               f"{stats['login']:,} login wall, {stats['resolved']:,} pfbid resolved")
+    return len(waiting)
 
 
 def start_background(interval=PASS_INTERVAL):
@@ -152,7 +178,9 @@ def stop():
 
 if __name__ == "__main__":
     import sys
-    if "--once" in sys.argv:
+    if "--limit" in sys.argv:
+        fill_pending(int(sys.argv[sys.argv.index("--limit") + 1]))
+    elif "--once" in sys.argv:
         fill_pending()
     else:
         print("Running location filler continuously (Ctrl+C to stop)...")

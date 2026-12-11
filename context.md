@@ -270,3 +270,13 @@ proxy is skipped. Queue: pfbid pending first, then login-wall numerics
 from the "Personal details" rows (feature_surface current_city / hometown);
 /about no longer carries them. Saves with the AdsPower filler's rules. A page
 not served as the account (dead cookie) stops that account and saves nothing.
+
+## Logged-out pfbid resolving (location_filler.py, Dec 2026)
+
+fb_location.pfbid_lookup: m.facebook.com/<pfbid> with safari_ios, redirects
+followed by hand. A walled profile answers with a "refresh" header
+fb://profile/?id=N (numeric id only); an open one redirects to the full page
+(id + location). Status login_wall = only readable logged in; run those with
+`fb_location_filler_cookie.py --walled`. author_db.save_pfbids merges into the
+numeric row and never erases a saved location. Comment author links are saved
+in authors.profile_url when Facebook sends a non-pfbid one.

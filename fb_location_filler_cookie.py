@@ -191,10 +191,13 @@ def lookup(account, kind, key):
 
 # ---------------- queue and workers ----------------
 
-def build_work_list(retry_failed=False):
+def build_work_list(retry_failed=False, walled=False):
     """pfbids first (they still need a numeric id), then login-wall numerics.
     Rows already answered as no_location are not looked up again."""
     statuses = ["pending", "pfbid_failed"] if retry_failed else ["pending"]
+    numeric_status = "pending"
+    if walled:  # only what the logged-out filler could not open
+        statuses, numeric_status = ["login_wall"], "login_wall"
     work = [("pfbid", r[0]) for r in author_db.fetch_all(
         "SELECT user_id FROM authors WHERE user_id LIKE 'pfbid%%' "
         "AND (location IS NULL OR location = '') AND status = ANY(%s) "
@@ -202,7 +205,7 @@ def build_work_list(retry_failed=False):
     work += [("numeric", r[0]) for r in author_db.fetch_all(
         "SELECT user_id FROM authors WHERE user_id NOT LIKE 'pfbid%%' "
         "AND (location IS NULL OR location = '') AND status = %s "
-        "ORDER BY comment_count DESC", ("pending",))]
+        "ORDER BY comment_count DESC", (numeric_status,))]
     return work
 
 
@@ -211,11 +214,17 @@ def _say(tag, msg):
     run_log.log(msg)
 
 
+def _took(seconds):
+    minutes, secs = divmod(int(round(seconds)), 60)
+    return f"{minutes}m {secs:02d}s" if minutes else f"{secs}s"
+
+
 def _worker(account, q, stats, lock, stop, dead):
     tag = account.tag
     run_log.set_source("cookie", tag)  # logs/cookie_<last 6 of c_user>.log
     buffer, got, fails = [], {"location": 0, "none": 0, "resolved": 0}, 0
     next_rest = time.time() + random.uniform(*RUN_BEFORE_REST)
+    started = time.time()  # of the current batch
     try:
         while not stop.is_set():
             try:
@@ -249,12 +258,16 @@ def _worker(account, q, stats, lock, stop, dead):
             got["location" if fields else "none"] += 1
 
             if len(buffer) >= BATCH_SIZE:
+                fetched = time.time()
                 if _push(buffer, q, tag):
+                    now = time.time()
                     with lock:
                         stats["done"] += len(buffer)
                         done = stats["done"]
                     _say(tag, f"  📦 batch saved: {got['location']} location, {got['none']} none, "
                               f"{got['resolved']} pfbid resolved ({done:,} of {stats['total']:,} done)")
+                    _say(tag, f"  ⏱️ batch took {_took(now - started)}: lookups {_took(fetched - started)} "
+                              f"({(fetched - started) / len(buffer):.1f}s each), save {_took(now - fetched)}")
                 buffer, got = [], {"location": 0, "none": 0, "resolved": 0}
                 if time.time() >= next_rest:
                     secs = random.uniform(*REST_TIME)
@@ -263,6 +276,7 @@ def _worker(account, q, stats, lock, stop, dead):
                     next_rest = time.time() + random.uniform(*RUN_BEFORE_REST)
                 else:
                     stop.wait(random.uniform(*BATCH_PAUSE))
+                started = time.time()  # pauses and rests are not counted
             else:
                 stop.wait(random.uniform(*PROFILE_DELAY))
     finally:
@@ -272,9 +286,9 @@ def _worker(account, q, stats, lock, stop, dead):
             _say(tag, f"  📦 last {len(buffer)} saved")
 
 
-def run_pass(accounts, stop, dead, limit=None, retry_failed=False):
+def run_pass(accounts, stop, dead, limit=None, retry_failed=False, walled=False):
     """One pass over the waiting profiles. Returns how many were waiting."""
-    work = build_work_list(retry_failed)[:limit]
+    work = build_work_list(retry_failed, walled)[:limit]
     if not work:
         return 0
     q = queue.Queue()
@@ -306,6 +320,8 @@ def main():
     ap.add_argument("--once", action="store_true", help="single pass")
     ap.add_argument("--limit", type=int, help="only the first N profiles")
     ap.add_argument("--retry-failed", action="store_true", help="also retry pfbid_failed rows")
+    ap.add_argument("--walled", action="store_true",
+                    help="only profiles the logged-out filler found login-walled")
     ap.add_argument("--test", nargs="+", metavar="ID", help="look up and print, save nothing")
     args = ap.parse_args()
 
@@ -330,7 +346,7 @@ def main():
         alive = [a for a in accounts if a.user_id not in dead]
         if not alive:
             raise SystemExit("All accounts are logged out - update fb_accounts.txt")
-        run_pass(alive, stop, dead, args.limit, args.retry_failed)
+        run_pass(alive, stop, dead, args.limit, args.retry_failed, args.walled)
         if args.once or args.limit:
             break
         try:

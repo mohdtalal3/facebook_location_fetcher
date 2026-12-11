@@ -25,6 +25,7 @@ import os
 import re
 import sys
 import threading
+from urllib.parse import urljoin
 
 from curl_cffi import requests as curl_requests
 
@@ -155,6 +156,8 @@ def _looks_like_place(value: str) -> bool:
     if not v:
         return False
     lv = v.lower()
+    if lv.startswith(("hometown,", "social media,")):  # other rows' labels
+        return False
     bad = ("see ", "get ", "keep ", "explore", "click", "tap ", "join ",
            "learn", "sign ", "log ", "the app", "people are", "what ",
            "about", "listing", "loving", "talking", "http", "www")
@@ -353,6 +356,46 @@ def get_location_mobile(user_id: str) -> dict:
         raise LoginWall(user_id)
     return {"id": user_id, "profile_url": profile_url_from_html(r.text),
             **_extract_mobile_fields(r.text)}
+
+
+# logged out, m.facebook.com names a walled profile's numeric id in a "refresh"
+# header: fb://profile/?id=NNN
+_APP_LINK_RE = re.compile(r"fb://profile/(?:\?id=)?(\d+)")
+
+
+def pfbid_lookup(pfbid: str) -> dict:
+    """Logged-out pfbid lookup. Returns {"id": numeric or None, "walled": bool,
+    "profile_url", ...location fields}.
+      walled profile -> only the numeric id (from the refresh header)
+      open profile   -> numeric id, location and profile link
+      id None        -> sent to the login page without telling who it is
+    Raises on network / blocked replies, so nothing wrong gets saved."""
+    url = f"https://m.facebook.com/{pfbid}?_rdc=1&_rdr"
+    for _ in range(4):  # an open profile redirects once or twice first
+        r = curl_requests.get(url, impersonate="safari_ios", proxies=REQUESTS_PROXIES,
+                              allow_redirects=False, timeout=20)
+        m = _APP_LINK_RE.search(r.headers.get("refresh", ""))
+        if m:
+            return {"id": m.group(1), "walled": True, "profile_url": None}
+        target = r.headers.get("location", "")
+        if "/login" in target:
+            return {"id": None, "walled": True, "profile_url": None}
+        if target:
+            url = urljoin(url, target)
+            continue
+        m = _APP_LINK_RE.search(r.text)
+        if r.status_code != 200 or not m:
+            raise RuntimeError(f"unexpected reply (HTTP {r.status_code})")
+        found = {"id": m.group(1), "walled": False,
+                 "profile_url": profile_url_from_html(r.text), **_extract_mobile_fields(r.text)}
+        if not found["profile_url"]:  # the profile's own page names its link
+            try:
+                page = get_location_mobile(found["id"])
+                found = {**page, **found, "profile_url": page.get("profile_url")}
+            except Exception:
+                pass  # we already have the id and location
+        return found
+    raise RuntimeError("too many redirects")
 
 
 def run_batch(ids: list[str], concurrency: int, output: str | None):
