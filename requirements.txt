@@ -1,6 +1,15 @@
+# Scrapers and fetchers (post_fetcher, comment_fetcher, likes_fetcher, fillers)
 requests
-PyQt6
-python-dotenv
-seleniumbase
-curl_cffi
+curl_cffi>=0.14        # Chrome 142 impersonation (feed requests)
 psycopg2-binary
+python-dotenv
+
+# Desktop app (facebook_ui.py) and its browser login
+PyQt6
+seleniumbase
+
+# AdsPower location filler (ads_power_filler.py)
+selenium
+
+# Dashboard (dashboard/app.py)
+flask
