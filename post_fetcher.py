@@ -1,7 +1,13 @@
 """Post fetcher: reads group/page feeds and queues posts in the database.
 
 It does NOT fetch comments - run comment_fetcher.py in a separate terminal
-for that. Used by the desktop app (facebook_ui.py).
+for that. Used by the desktop app (facebook_ui.py) and from the terminal:
+
+    python post_fetcher.py                    # every saved brand
+    python post_fetcher.py --brand Aldi       # one brand
+    python post_fetcher.py --count 50         # stop each source after 50 posts
+    python post_fetcher.py --resume           # continue from the saved cursors
+    python post_fetcher.py --max-hours 2      # stop after 2 hours
 
 Pacing: every brand runs at the same time, in its own thread. Inside a brand the
 sources go one after another: a turn reads a few posts (about 2 feed pages) of
@@ -95,8 +101,6 @@ def _save_wave(wave, results, log):
         if result and result[1]:
             kind = "group" if src["type"] == "group_post" else "page"
             cursor_store.save_cursor(kind, src["id"], result[1])
-    total = sum(new.values())
-    log(f"📥 Saved {len(rows)} posts: {total} new, {len(rows) - total} already known")
     return new
 
 
@@ -125,7 +129,6 @@ def _brand_worker(brand, sources, count, min_comments, deadline, totals, lock, l
         for src in pending:
             if deadline and time.time() > deadline:
                 return queued, True
-            log(f"[{brand}] source {src['idx']} fetching posts...")
             result = _fetch_turn(src, min_comments, deadline, log)
             new = _save_wave([src], [result], log) if result is not None else None
             name = f"{src['brand'] or '-'} | {src['url']}"
@@ -137,7 +140,14 @@ def _brand_worker(brand, sources, count, min_comments, deadline, totals, lock, l
                 else:
                     fetched, added = len(result[0]), new.get(str(src["id"]), 0)
                     totals.update(fetched=fetched, new=added)
+                    totals[(brand, "fetched")] += fetched
+                    totals[(brand, "new")] += added
+                    totals[(brand, "turns")] += 1
                     _rounds_log(f"{name} | fetched {fetched} | new {added} | known {fetched - added}")
+                    kind = "group" if src["type"] == "group_post" else "page"
+                    log(f"🏷️ {brand} | {kind} {src['url'].replace('https://www.facebook.com/', '').replace('groups/', '')} | "
+                        f"fetched {fetched} | new {added} | already known {fetched - added} | "
+                        f"source total {src['fetched'] + fetched}")
             if result is not None and new is not None and result[2] and not result[0]:
                 # rate limited the whole turn: not an error and not finished - the
                 # source simply comes round again on the brand's next pass
@@ -195,5 +205,68 @@ def run(links, count=0, min_comments=0, resume=False, max_hours=0,
                 queued += got
                 time_up = time_up or stopped
     _round_total(1, totals, log, " (all turns)")
+    for brand in by_brand:
+        got, new = totals[(brand, "fetched")], totals[(brand, "new")]
+        log(f"   {brand}: {len(by_brand[brand])} sources, fetched {got}, new {new}, "
+            f"already known {got - new}")
     return (f"{queued} new posts queued from {len(sources)} source(s)"
             + (" - TIME LIMIT REACHED" if time_up else ""))
+
+
+def main():
+    import argparse
+    import contextlib
+    import io
+    import sys
+
+    from dotenv import load_dotenv
+
+    import group_post_scraper_v2
+    import post_scraper
+    from proxy_utils import select_proxy
+
+    load_dotenv(".env")
+    parser = argparse.ArgumentParser(description="Queue posts from the saved brands' groups and pages")
+    parser.add_argument("--brand", help="only this brand (default: all saved brands)")
+    parser.add_argument("--count", type=int, default=0,
+                        help="posts per source, 0 = until its feed ends (default 0)")
+    parser.add_argument("--min-comments", type=int, default=0, help="skip posts with fewer comments")
+    parser.add_argument("--resume", action="store_true", help="continue from the saved cursors")
+    parser.add_argument("--max-hours", type=float, default=0, help="stop after this many hours (0 = no limit)")
+    args = parser.parse_args()
+
+    group_doc = os.getenv("DOC_GROUP", "").strip()
+    page_doc = os.getenv("DOC_PAGE", "").strip()
+    if not group_doc or not page_doc:
+        sys.exit("DOC_GROUP and DOC_PAGE are missing in .env")
+
+    links = author_db.saved_links(args.brand) if args.brand else author_db.saved_links()
+    if args.brand and not links:  # same name, any capitalisation
+        links = [r for r in author_db.saved_links() if (r[0] or "").lower() == args.brand.lower()]
+    if not links:
+        sys.exit("No saved links" + (f" for brand '{args.brand}'" if args.brand else "")
+                 + " - add them in the app first")
+
+    with contextlib.redirect_stdout(io.StringIO()):  # the proxy mode prints a banner
+        proxies = select_proxy(False)
+    group_post_scraper_v2.PROXIES = post_scraper.PROXIES = proxies
+
+    def log(message):
+        print(f"{time.strftime('%H:%M:%S')} | {run_log.mask(str(message))}", flush=True)
+
+    run_log.set_source("post", "fetcher")
+    log(f"{len(links)} links, {'resuming' if args.resume else 'from the newest posts'}, "
+        f"{args.count or 'all'} posts per source. Ctrl+C to stop.")
+    try:
+        summary = run(links, count=args.count, min_comments=args.min_comments,
+                      resume=args.resume, max_hours=args.max_hours, cookies=None,
+                      group_doc_id=group_doc, page_doc_id=page_doc, log=log)
+    except KeyboardInterrupt:
+        log("stopped. Cursors of finished turns are saved.")
+        sys.stdout.flush()
+        os._exit(0)
+    log(summary)
+
+
+if __name__ == "__main__":
+    main()

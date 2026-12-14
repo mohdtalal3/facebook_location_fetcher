@@ -226,6 +226,7 @@ ADSPOWER_API_BASE, ADSPOWER_WAIT, ADSPOWER_TABS
 
 ```
 python3 facebook_ui.py                   GUI (queues posts)
+python3 post_fetcher.py                  queue posts from the saved brands (--brand, --count, --resume, --max-hours)
 python3 comment_fetcher.py               comments for queued posts
 python3 likes_fetcher.py                 likers of scraped posts (uses accounts)
 python3 location_filler.py               logged-out filler (continuous; --once, --limit 500)
