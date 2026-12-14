@@ -11,6 +11,9 @@ complete. A post that is stopped halfway is read again from the start.
     python3 likes_fetcher.py --accounts 2     # use only the first 2 accounts
     python3 likes_fetcher.py --retry-failed   # try failed posts again first
 
+Each account sends at most DAILY_CAP (10,000) requests a day, counted per local
+date in likes_usage/; after a rate limit it waits 7-10 minutes.
+
 Run only ONE copy, and do not run the cookie location filler on the same
 accounts at the same time.
 
@@ -20,11 +23,14 @@ scraped_posts, with their own like_status.
 New people already have a numeric id; location_filler.py skips those for now.
 """
 import argparse
+import json
 import os
 import random
+import re
 import sys
 import threading
 import time
+from datetime import date, datetime, timedelta
 
 import psycopg2
 
@@ -37,8 +43,11 @@ from fb_location_filler_cookie import (MAX_FAILS, REST_TIME,
                                        RUN_BEFORE_REST, LoggedOut, RateLimited,
                                        load_accounts)
 
-RATE_LIMIT_PAUSE = 3 * 60  # one account, after a rate-limit reply
-PAGE_DELAY = likes_scraper.PAGE_DELAY  # seconds between two pages / posts
+RATE_LIMIT_PAUSE = (7 * 60, 10 * 60)  # seconds one account waits after a rate-limit reply
+DAILY_CAP = 10_000                    # requests one account may send per day (local date)
+USAGE_DIR = "likes_usage"             # per account: how many requests today (survives a restart)
+PAGE_DELAY = likes_scraper.PAGE_DELAY  # seconds between two pages of one post
+POST_DELAY = (5, 10)                   # seconds between two posts
 BATCH = 50                             # posts one account takes from the database at a time
 EMPTY_WAIT = 60                        # seconds before looking for new posts again
 LOCK_KEY = 726002                      # advisory lock: one likes fetcher at a time
@@ -53,6 +62,46 @@ def _row(liker):
     first, last = _split_name(liker["author"])
     return {"user_id": liker["author_id"], "first_name": first, "last_name": last,
             "profile_url": norm_profile_url(liker["author_url"])}
+
+
+class Usage:
+    """How many requests one account sent today. Kept in a small file, so a
+    restart does not give the account a fresh day."""
+
+    def __init__(self, tag):
+        self.path = os.path.join(USAGE_DIR, re.sub(r"[^A-Za-z0-9_.-]", "_", str(tag)) + ".json")
+        self.lock = threading.Lock()
+
+    def _read(self):
+        try:
+            with open(self.path) as f:
+                data = json.load(f)
+            if data.get("date") == date.today().isoformat():
+                return int(data.get("requests", 0))
+        except (OSError, ValueError):
+            pass
+        return 0  # no file, unreadable, or an earlier day
+
+    def today(self):
+        with self.lock:
+            return self._read()
+
+    def add(self, n=1):
+        with self.lock:
+            total = self._read() + n
+            os.makedirs(USAGE_DIR, exist_ok=True)
+            tmp = f"{self.path}.tmp"
+            with open(tmp, "w") as f:
+                json.dump({"date": date.today().isoformat(), "requests": total}, f)
+            os.replace(tmp, self.path)
+            return total
+
+
+def seconds_until_tomorrow():
+    """Until the next local midnight, plus up to 10 min so accounts do not all start at once."""
+    now = datetime.now()
+    midnight = (now + timedelta(days=1)).replace(hour=0, minute=0, second=0, microsecond=0)
+    return (midnight - now).total_seconds() + random.uniform(0, 600)
 
 
 class Run:
@@ -79,17 +128,44 @@ class Worker:
         self.account, self.run, self.once = account, run, once
         self.tag = account.tag
         self.queue = []  # posts taken from the database, not read yet
+        self.usage = Usage(self.tag)
         self.next_rest = time.time() + random.uniform(*RUN_BEFORE_REST)
 
-    def pause(self):
-        """Between two requests; now and then a longer rest."""
+    def pause(self, delay=PAGE_DELAY):
+        """Between two requests (pages: PAGE_DELAY, posts: POST_DELAY); now and
+        then a longer rest."""
         if time.time() >= self.next_rest:
             secs = random.uniform(*REST_TIME)
             say(self.tag, f"😴 resting {secs / 60:.1f} min")
             self.run.stop.wait(secs)
             self.next_rest = time.time() + random.uniform(*RUN_BEFORE_REST)
         else:
-            self.run.stop.wait(random.uniform(*PAGE_DELAY))
+            self.run.stop.wait(random.uniform(*delay))
+
+    def rate_limit_wait(self):
+        secs = random.uniform(*RATE_LIMIT_PAUSE)
+        say(self.tag, f"🛑 rate limited - waiting {secs / 60:.1f} min")
+        self.run.stop.wait(secs)
+
+    def rest_for_cap(self):
+        """Today's requests are used up: give the queued posts back to the other
+        accounts and rest until tomorrow. Returns False in a one-off run (--once /
+        --limit), where this account is simply done."""
+        used = self.usage.today()
+        for post in self.queue:
+            try:
+                author_db.release_like_post(post[0])
+            except Exception as e:
+                run_log.log(f"could not release {post[0]}: {e}")
+        self.queue = []
+        if self.once or self.run.left is not None:
+            say(self.tag, f"🌙 daily cap reached ({used:,} requests) - this account is done for today")
+            return False
+        secs = seconds_until_tomorrow()
+        say(self.tag, f"🌙 daily cap reached ({used:,} of {DAILY_CAP:,} requests) - "
+                      f"resting until tomorrow ({secs / 3600:.1f} h)")
+        self.run.stop.wait(secs)
+        return True
 
     def read_post(self, login, post_id, source_id):
         """The whole list of one post, saved when complete. Returns the number
@@ -98,10 +174,10 @@ class Worker:
         found, cursor = {}, None
         while not self.run.stop.is_set():
             try:
+                self.usage.add()
                 page, cursor = login.page(target, cursor)
             except RateLimited:  # wait here, so the pages read are not lost
-                say(self.tag, f"🛑 rate limited - waiting {RATE_LIMIT_PAUSE // 60} min")
-                self.run.stop.wait(RATE_LIMIT_PAUSE)
+                self.rate_limit_wait()
                 continue
             before = len(found)
             for p in page:
@@ -136,7 +212,13 @@ class Worker:
 
     def loop(self, login):
         fails = 0
-        while not self.run.stop.is_set() and self.run.take():
+        while not self.run.stop.is_set():
+            if self.usage.today() >= DAILY_CAP:
+                if not self.rest_for_cap():
+                    break
+                continue
+            if not self.run.take():
+                break
             post = None
             try:
                 if not self.queue:
@@ -155,14 +237,14 @@ class Worker:
                 with self.run.lock:
                     self.run.posts += 1
                 say(self.tag, f"✓ post {post[0]}: {people:,} people")
-                self.pause()
+                self.pause(POST_DELAY)
             except LoggedOut as e:
                 self._release(post)
                 say(self.tag, f"🚫 account stopped: {e}. Update its cookie in fb_accounts.txt")
                 break
             except RateLimited:  # on the account's first page, before a post
                 self._release(post)
-                self.run.stop.wait(RATE_LIMIT_PAUSE)
+                self.rate_limit_wait()
             except Exception as e:
                 fails += 1
                 say(self.tag, f"⚠️ post {post[0] if post else '?'}: {run_log.mask(e)[:100]}")
@@ -174,7 +256,7 @@ class Worker:
                 if fails >= MAX_FAILS:
                     say(self.tag, f"❌ {fails} posts failed in a row - stopping this account")
                     break
-                self.pause()
+                self.pause(POST_DELAY)
 
     def _release(self, post):
         if post:
