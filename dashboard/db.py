@@ -70,12 +70,12 @@ def brand_list():
         "WHERE brand IS NOT NULL AND brand <> '' ORDER BY LOWER(brand)")]
 
 
-def recent_sources(limit=10, brand=None):
-    """Top sources by author volume, from source_summary (precomputed)."""
+def recent_sources(limit=None, brand=None):
+    """All sources by author volume, from source_summary (precomputed)."""
     rows = _q("SELECT source_id, url, type, brand, authors FROM source_summary "
               "ORDER BY authors DESC")
     out = [r for r in rows if not brand or (r[3] or "").lower() == brand]
-    return out[:limit]
+    return out[:limit] if limit else out
 
 
 def new_authors(days, brand=None):
