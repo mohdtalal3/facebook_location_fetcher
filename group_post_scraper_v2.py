@@ -1,4 +1,6 @@
 import requests
+from curl_cffi import requests as curl_requests
+from proxy_utils import XHR_HEADERS
 import json
 import time
 import os
@@ -17,9 +19,7 @@ GROUP_NAME = None  # Will be extracted automatically
 DOC_ID = None  # per-brand doc_ids come from .env (DOC_GROUP_/DOC_PAGE_<BRAND>) - no fallback  # GroupsCometFeedRegularStoriesPaginationQuery
 
 HEADERS = {
-    "user-agent": "Mozilla/5.0",
-    "content-type": "application/x-www-form-urlencoded",
-    "origin": "https://www.facebook.com",
+    **XHR_HEADERS,
     "referer": f"https://www.facebook.com/groups/{GROUP_ID}/",
 }
 
@@ -69,6 +69,10 @@ def extract_group_name(node):
     except Exception:
         return None
 
+PAGE_SIZE = 3  # posts asked per feed request
+MAX_RATE_LIMIT_RETRIES = 20  # after this many rate-limit replies in a row the source is skipped for now
+IMPERSONATE = "chrome142"  # newest Chrome TLS fingerprint curl_cffi has
+
 # ========= RETRY HELPER =========
 def retry_request(url, headers, data, proxies, max_retries=5):
     """Make a POST request with retry logic"""
@@ -77,7 +81,8 @@ def retry_request(url, headers, data, proxies, max_retries=5):
 
     for attempt in range(1, max_retries + 1):
         try:
-            r = requests.post(url, headers=headers, data=data, proxies=proxies, cookies=COOKIES, timeout=30)
+            r = curl_requests.post(url, headers=headers, data=data, proxies=proxies, cookies=COOKIES,
+                                   timeout=30, impersonate=IMPERSONATE, default_headers=False)
             if r.status_code == 200:
                 return r
             if is_proxy_infra_error(status_code=r.status_code):
@@ -612,7 +617,7 @@ def fetch_posts(limit=10, min_comments=0, batch_size=10, on_batch_complete=None,
         run_log.log(f"\nFetching page {page_num}...")
         
         variables = {
-            "count": 3,
+            "count": PAGE_SIZE,
             "cursor": cursor,
             "feedLocation": "GROUP",
             "feedType": "DISCUSSION",
@@ -647,14 +652,17 @@ def fetch_posts(limit=10, min_comments=0, batch_size=10, on_batch_complete=None,
             try:
                 import throttle
                 throttle.wait_if_paused("feed")
-                r = retry_request(GRAPHQL_URL, HEADERS, payload, PROXIES)
+                r = retry_request(GRAPHQL_URL, {**HEADERS, "referer": f"https://www.facebook.com/groups/{gid}/"},
+                                  payload, PROXIES)
                 # Facebook rate limit: pause the feed stream, then retry this page
                 if throttle.is_rate_limited(r.text, r.status_code):
                     throttle.trigger("feed")
                     throttle.wait_if_paused("feed")
                     rate_limit_cycles += 1
-                    if rate_limit_cycles >= 5:
-                        run_log.log("  🛑 Feed still rate limited after 5 pauses - stopping this group (resume later)")
+                    if rate_limit_cycles >= MAX_RATE_LIMIT_RETRIES:
+                        run_log.log(f"  🛑 Feed still rate limited after {MAX_RATE_LIMIT_RETRIES} tries - skipping this group for now, it is tried again next turn")
+                        if cursor_out is not None:
+                            cursor_out["rate_limited"] = True  # the caller keeps the source and tries again
                         break
                     continue
                 r.raise_for_status()

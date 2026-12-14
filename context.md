@@ -35,7 +35,7 @@ A login-walled profile does not need a location or profile link.
 | `schema.sql` | Core tables/indexes. Applied on connect only when the file changed (hash in table schema_version) |
 | `author_db.py` | ALL database functions (psycopg2). One shared connection, auto-heal (rollback, stale ping, reconnect), @_retryable |
 | `author_pipeline.py` | Comments → author counts (`_aggregate`, keeps the author's profile link). COMMENT_WORKERS=30 |
-| `post_fetcher.py` | Reads feeds and QUEUES posts (no comments). Waves of 3 sources saved in ONE insert, cursors saved after it; 10-20s pause per wave, 1-2 min after each round. Overview in logs/rounds.log. Called by the GUI |
+| `post_fetcher.py` | Reads feeds and QUEUES posts (no comments). All brands run at once (one thread each); inside a brand the sources go one after another: ~5 posts (2 feed pages) per turn, saved, then a 10 s pause (`SOURCE_PAUSE`), next source, repeated until each feed ends. Feed rate limits: no pause (`throttle.PAUSE_MINUTES`), a source gives up after 15 in a row (`MAX_RATE_LIMIT_RETRIES`). Overview in logs/rounds.log. Called by the GUI |
 | `comment_fetcher.py` | Works off the post queue: `--workers N`, `--once`, `--retry-failed`. One copy only (advisory lock) |
 | `comment_scraper.py` | GraphQL comment/reply fetching + parsing; `find_story_id` (see gotchas). `retry_request`: proxy rotation + "comments" throttle stream |
 | `group_post_scraper_v2.py` | Group feed pagination. Null-node guards. Reels INCLUDED |

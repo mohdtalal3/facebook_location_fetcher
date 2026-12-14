@@ -136,3 +136,30 @@ def select_proxy(has_cookies: bool):
     print("🔄 Proxy mode : ROTATING  (no cookies, rotating IP per request)")
     print(f"   Proxy URL   : {mask(rotating_proxy)}")
     return _build_proxy_dict(rotating_proxy)
+
+
+# Headers of a browser's own background (XHR) request to Facebook, copied from
+# a real Chrome 158 logged-out feed request (HAR). Used with
+# default_headers=False, because curl_cffi's defaults are those of opening a
+# PAGE (sec-fetch-mode navigate, accept text/html, upgrade-insecure-requests ...).
+XHR_HEADERS = {
+    "accept": "*/*",
+    "accept-language": "en-US,en;q=0.9",
+    "content-type": "application/x-www-form-urlencoded",
+    "origin": "https://www.facebook.com",
+    "priority": "u=1, i",
+    "sec-ch-prefers-color-scheme": "dark",
+    "sec-ch-ua": '"Chromium";v="158", "Not.A/Brand";v="24", "Google Chrome";v="158"',
+    "sec-ch-ua-full-version-list": ('"Chromium";v="158.0.8127.88", "Not.A/Brand";v="24.0.0.0", '
+                                    '"Google Chrome";v="158.0.8127.88"'),
+    "sec-ch-ua-mobile": "?0",
+    "sec-ch-ua-model": '""',
+    "sec-ch-ua-platform": '"macOS"',
+    "sec-ch-ua-platform-version": '"15.0.0"',
+    "sec-fetch-dest": "empty",
+    "sec-fetch-mode": "cors",
+    "sec-fetch-site": "same-origin",
+    "user-agent": ("Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 "
+                   "(KHTML, like Gecko) Chrome/158.0.0.0 Safari/537.36"),
+    "x-asbd-id": "359341",
+}

@@ -21,6 +21,7 @@ _pauses = {}                # channel -> epoch seconds pause ends
 _logged = {}                # channel -> last logged window (log once per window)
 
 RATE_LIMIT_MINUTES = 2
+PAUSE_MINUTES = {"feed": 0}  # per stream; 0 = no waiting, just send the next request
 
 
 def is_rate_limited(text, status_code=None):
@@ -32,9 +33,11 @@ def is_rate_limited(text, status_code=None):
     return "Rate limit exceeded" in text or "1675004" in text
 
 
-def trigger(channel, minutes=RATE_LIMIT_MINUTES):
+def trigger(channel, minutes=None):
     """Pause one stream for `minutes`. Safe from any thread; the longest
     window wins."""
+    if minutes is None:
+        minutes = PAUSE_MINUTES.get(channel, RATE_LIMIT_MINUTES)
     with _lock:
         new_until = time.time() + minutes * 60
         if new_until > _pauses.get(channel, 0):
