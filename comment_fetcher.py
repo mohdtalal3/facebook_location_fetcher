@@ -187,8 +187,15 @@ def main():
     try:
         run(max(1, args.workers), once=args.once)
     except KeyboardInterrupt:
-        # don't wait for the running requests: each post is saved all-or-nothing
-        say("stopped. Unfinished posts become pending again on the next start.")
+        # don't wait for the running requests: each post is saved all-or-nothing.
+        # Give our unfinished posts back now, so another VM can take them at once
+        try:
+            back = author_db.requeue_own_processing(include_unowned=False)
+            say(f"stopped. {back} unfinished posts are pending again for the other VMs.")
+        except Exception as e:
+            say(f"stopped. Could not give the unfinished posts back ({e}); they become "
+                f"pending on the next start, or after {STUCK_AFTER} min on another VM.")
+        sys.stdout.flush()
         os._exit(0)
 
 

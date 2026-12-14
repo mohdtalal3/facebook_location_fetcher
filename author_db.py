@@ -661,14 +661,16 @@ def claim_brand_posts(brand, limit):
 
 
 @_retryable
-def requeue_own_processing():
-    """Start of a comment fetcher: put back the posts THIS machine had taken and not
-    finished (stopped or crashed). Another VM's posts are left alone. Posts with no
-    owner are from before VMs were named, so they count as ours."""
+def requeue_own_processing(include_unowned=True):
+    """Put back the posts THIS machine had taken and not finished. Another VM's
+    posts are left alone. At start (include_unowned=True) posts with no owner
+    count as ours: they are from before VMs were named. When stopping with
+    Ctrl+C, only the posts that carry our name are given back."""
     def work(cur):
         cur.execute("UPDATE scraped_posts SET status = %s, claimed_by = NULL, claimed_at = NULL "
-                    "WHERE status = %s AND interaction = 1 AND (claimed_by = %s OR claimed_by IS NULL)",
-                    (PENDING, PROCESSING, VM_NAME))
+                    "WHERE status = %s AND interaction = 1 AND "
+                    "(claimed_by = %s OR (%s AND claimed_by IS NULL))",
+                    (PENDING, PROCESSING, VM_NAME, include_unowned))
         return cur.rowcount
     return _transaction(work)
 
