@@ -54,8 +54,7 @@ def refresh_proxy(current=None):
         return None  # no proxy in use, nothing to rotate
 
     if rotating and cur == rotating:
-        print("  🔄 Rotating proxy: gateway assigns a fresh IP per request — just retrying")
-        return None
+        return None  # nothing to rotate; the caller just retries
 
     return rotate_static_proxy()
 
