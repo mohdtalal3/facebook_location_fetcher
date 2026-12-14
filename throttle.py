@@ -21,7 +21,7 @@ _pauses = {}                # channel -> epoch seconds pause ends
 _logged = {}                # channel -> last logged window (log once per window)
 
 RATE_LIMIT_MINUTES = 2
-PAUSE_MINUTES = {"feed": 0}  # per stream; 0 = no waiting, just send the next request
+PAUSE_MINUTES = {"feed": 0, "comments": 0}  # per stream; 0 = no waiting, just send the next request
 
 
 def is_rate_limited(text, status_code=None):

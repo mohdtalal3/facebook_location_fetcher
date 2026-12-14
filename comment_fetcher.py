@@ -1,10 +1,12 @@
 """Comment fetcher: works off the posts queued by the post fetcher.
 
     python comment_fetcher.py                 # runs until Ctrl+C
-    python comment_fetcher.py --workers 20    # more posts at once
+    python comment_fetcher.py --workers 30    # posts at once in total (default 60)
     python comment_fetcher.py --once          # exit when nothing is pending
     python comment_fetcher.py --retry-failed  # try failed posts again first
 
+All brands run at once and share the workers evenly; inside a brand every
+source gets a turn (old to new).
 Run only ONE copy; use --workers to go faster. Per-source details go to
 logs/<type>_<source id>.log, the terminal shows progress.
 """
@@ -12,23 +14,22 @@ import argparse
 import os
 import sys
 import time
+import threading
 import traceback
 from collections import deque
-from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 
 import psycopg2
 
 import author_db
 import run_log
-from author_pipeline import COMMENT_WORKERS, _aggregate, fetch_comments_for_post
+from author_pipeline import _aggregate, fetch_comments_for_post
 
-BATCH_SIZE = 100       # posts taken from the database at once, kept in memory
-CHECK_GAP = 10         # at least this many seconds between two takes
-EMPTY_WAIT = 60        # seconds before looking again when nothing was pending
+WORKERS = 60           # posts worked on at once, shared by all brands that have posts
+REFILL_AT = 2          # a brand takes its next batch when this few posts are left
+BRAND_BATCH = 10       # posts a brand takes at once: one from each of its sources first
+CHECK_GAP = 10         # seconds between looks for brands that have new posts
 ERROR_SLEEP = 10       # seconds before retrying after an error
 PROGRESS_EVERY = 30    # seconds between progress lines
-FAILS_IN_A_ROW = 20    # this many failures in a row = proxy/block problem
-FAIL_PAUSE = 120       # seconds to cool down then
 LOCK_KEY = 726001      # advisory lock: one comment fetcher at a time
 
 
@@ -80,71 +81,83 @@ def only_one_copy():
 
 
 def run(workers, once=False):
-    done = failed = comments = fails_in_a_row = 0
-    last_report = time.time()
-    idle = False
-    next_check = 0.0
-    buffer = deque()  # claimed posts waiting for a free worker
-    in_flight = set()
-    pool = ThreadPoolExecutor(max_workers=workers)
+    """One shared pool of `workers` threads for all brands. Each worker takes
+    its next post from the brand that has the fewest posts in flight, so the
+    pool is split evenly between the brands that have posts, and brands with
+    nothing pending leave their share to the others."""
+    stats = {"done": 0, "failed": 0, "comments": 0}
+    lock = threading.Lock()
+    buffers = {}    # brand -> claimed posts waiting for a worker
+    in_flight = {}  # brand -> posts being worked on right now
 
+    def worker():
+        while True:
+            with lock:
+                ready = [b for b, q in buffers.items() if q]
+                if ready:
+                    brand = min(ready, key=lambda b: in_flight.get(b, 0))
+                    post = buffers[brand].popleft()
+                    in_flight[brand] = in_flight.get(brand, 0) + 1
+            if not ready:
+                time.sleep(0.5)
+                continue
+            result = process(*post)
+            with lock:
+                in_flight[brand] -= 1
+                if result == GAVE_UP:
+                    stats["failed"] += 1
+                elif result is not None:  # None = failed once, retried later
+                    stats["done"] += 1
+                    stats["comments"] += result
+
+    for _ in range(workers):
+        threading.Thread(target=worker, daemon=True).start()
+
+    known, empty = [], set()  # brands with pending posts / brands just found empty
+    last_report = 0.0
+    next_check = 0.0
     while True:
         try:
-            # refill only when the batch is used up and a worker has nothing to do
-            drained = not buffer and len(in_flight) < workers
-            if drained and (time.time() >= next_check or (once and not in_flight)):
-                buffer.extend(author_db.claim_posts(BATCH_SIZE))
-                next_check = time.time() + (CHECK_GAP if buffer else EMPTY_WAIT)
-            while buffer and len(in_flight) < workers:
-                in_flight.add(pool.submit(process, *buffer.popleft()))
-
-            if not in_flight:
-                if not idle:
-                    say(f"nothing pending ({done} done, {failed} failed)"
-                        + ("" if once else " - waiting for new posts"))
-                    idle = True
-                if once:
-                    break
-                time.sleep(max(0.0, next_check - time.time()))
-                continue
-            idle = False
-
-            finished, in_flight = wait(in_flight, timeout=1, return_when=FIRST_COMPLETED)
-            for future in finished:
-                result = future.result()
-                if result is None or result == GAVE_UP:
-                    fails_in_a_row += 1
-                    if result == GAVE_UP:
-                        failed += 1
+            if time.time() >= next_check:
+                known, empty = author_db.pending_brands(), set()
+                next_check = time.time() + CHECK_GAP
+            for brand in known:
+                with lock:
+                    low = len(buffers.get(brand, ())) <= REFILL_AT
+                if brand in empty or not low:
+                    continue
+                batch = author_db.claim_brand_posts(brand, BRAND_BATCH)
+                if batch:
+                    with lock:
+                        buffers.setdefault(brand, deque()).extend(batch)
                 else:
-                    done += 1
-                    comments += result
-                    fails_in_a_row = 0
+                    empty.add(brand)
+
+            with lock:
+                busy = sum(1 for b in set(buffers) | set(in_flight)
+                           if buffers.get(b) or in_flight.get(b))
+            if once and busy == 0 and all(b in empty for b in known):
+                break
 
             if time.time() - last_report >= PROGRESS_EVERY:
-                say(f"{done} posts done, {comments} comments, {failed} failed, "
-                    f"{author_db.queue_size() + len(buffer)} waiting")
+                say(f"{stats['done']} posts done, {stats['comments']} comments, "
+                    f"{stats['failed']} failed, {author_db.queue_size()} waiting, "
+                    f"{busy} brands active")
                 last_report = time.time()
-
-            if fails_in_a_row >= FAILS_IN_A_ROW:
-                say(f"{fails_in_a_row} failures in a row - pausing {FAIL_PAUSE}s "
-                    f"(check the proxy / logs)")
-                time.sleep(FAIL_PAUSE)
-                fails_in_a_row = 0
+            time.sleep(1)
         except Exception as e:
             say(f"error: {e} - retrying in {ERROR_SLEEP}s")
             run_log.log(traceback.format_exc())
             time.sleep(ERROR_SLEEP)
 
-    pool.shutdown()
-    say(f"finished: {done} posts done, {comments} comments, "
+    say(f"finished: {stats['done']} posts done, {stats['comments']} comments, "
         f"{author_db.queue_size(author_db.FAILED)} posts marked failed")
 
 
 def main():
     parser = argparse.ArgumentParser(description="Fetch comments for queued posts")
-    parser.add_argument("--workers", type=int, default=COMMENT_WORKERS,
-                        help=f"posts processed at once (default {COMMENT_WORKERS})")
+    parser.add_argument("--workers", type=int, default=WORKERS,
+                        help=f"posts processed at once, shared by all brands (default {WORKERS})")
     parser.add_argument("--once", action="store_true", help="exit when nothing is pending")
     parser.add_argument("--retry-failed", action="store_true", help="retry failed posts")
     args = parser.parse_args()
@@ -156,7 +169,7 @@ def main():
         say(f"{returned} unfinished posts from last time are pending again")
     if args.retry_failed:
         say(f"{author_db.requeue_posts(author_db.FAILED)} failed posts will be retried")
-    say(f"started with {args.workers} workers, {author_db.queue_size()} posts waiting. "
+    say(f"started: all brands at once, {args.workers} workers shared, {author_db.queue_size()} posts waiting. "
         f"Ctrl+C to stop.")
 
     try:

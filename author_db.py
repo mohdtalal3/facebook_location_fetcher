@@ -617,6 +617,43 @@ def claim_posts(limit):
 
 
 @_retryable
+def pending_brands():
+    """Brands that have comment posts waiting ('' = posts without a brand)."""
+    def work(cur):
+        cur.execute(
+            "SELECT DISTINCT COALESCE(LOWER(s.brand), '') FROM scraped_posts p "
+            "LEFT JOIN sources s ON s.source_id = p.source_id "
+            "WHERE p.status = %s AND p.interaction = 1", (PENDING,))
+        return [r[0] for r in cur.fetchall()]
+    return _transaction(work)
+
+
+@_retryable
+def claim_brand_posts(brand, limit):
+    """Take pending posts of one brand and mark them processing: the oldest
+    post of every source first, then the second oldest of every source, and so
+    on (old to new inside a source). Takes at least `limit` posts and never
+    fewer than the number of the brand's sources, so every source gets a turn
+    in each batch. Returns [(post_id, post_type, source_id)]."""
+    def work(cur):
+        cur.execute(
+            "WITH t AS ("
+            "  SELECT p.post_id, p.scraped_at, "
+            "         ROW_NUMBER() OVER (PARTITION BY p.source_id ORDER BY p.scraped_at) AS rn, "
+            "         p.source_id "
+            "  FROM scraped_posts p LEFT JOIN sources s ON s.source_id = p.source_id "
+            "  WHERE p.status = %s AND p.interaction = 1 "
+            "    AND COALESCE(LOWER(s.brand), '') = %s) "
+            "UPDATE scraped_posts SET status = %s WHERE status = %s AND post_id IN ("
+            "  SELECT post_id FROM t ORDER BY rn, scraped_at "
+            "  LIMIT GREATEST(%s, (SELECT COUNT(DISTINCT source_id) FROM t))) "
+            "RETURNING post_id, post_type, source_id",
+            (PENDING, brand, PROCESSING, PENDING, limit))
+        return cur.fetchall()
+    return _transaction(work)
+
+
+@_retryable
 def requeue_posts(status=PROCESSING):
     """Put processing (after a stop/crash) or failed posts back to pending."""
     def work(cur):
