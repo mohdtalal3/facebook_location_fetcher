@@ -5,8 +5,10 @@ stored in the central Supabase DB - every VM manages its own rotation.
 """
 import json
 import os
+import threading
 
 CURSORS_FILE = "cursors.json"
+_lock = threading.Lock()  # all brands save at the same time
 
 
 def _load():
@@ -20,14 +22,18 @@ def _load():
 
 
 def _write(data):
-    with open(CURSORS_FILE, "w") as f:
+    # write a temp file and swap it in, so a reader never sees a half-written file
+    tmp = f"{CURSORS_FILE}.tmp.{threading.get_ident()}"
+    with open(tmp, "w") as f:
         json.dump(data, f, indent=2)
+    os.replace(tmp, CURSORS_FILE)
 
 
 def save_cursor(kind, key, cursor):
-    data = _load()
-    data.setdefault(kind, {})[str(key)] = cursor
-    _write(data)
+    with _lock:
+        data = _load()
+        data.setdefault(kind, {})[str(key)] = cursor
+        _write(data)
 
 
 def load_cursor(kind, key):
@@ -35,7 +41,8 @@ def load_cursor(kind, key):
 
 
 def clear_cursor(kind, key):
-    data = _load()
-    if str(key) in data.get(kind, {}):
-        data[kind].pop(str(key), None)
-        _write(data)
+    with _lock:
+        data = _load()
+        if str(key) in data.get(kind, {}):
+            data[kind].pop(str(key), None)
+            _write(data)
