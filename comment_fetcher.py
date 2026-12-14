@@ -7,7 +7,9 @@
 
 All brands run at once and share the workers evenly; inside a brand every
 source gets a turn (old to new).
-Run only ONE copy; use --workers to go faster. Per-source details go to
+Run only ONE copy per machine; use --workers to go faster. Several machines
+(VMs) can run it at the same time: they share the queue, each is named by VM_NAME
+in .env (default: the machine name) and must have a different name. Per-source details go to
 logs/<type>_<source id>.log, the terminal shows progress.
 """
 import argparse
@@ -16,6 +18,7 @@ import sys
 import time
 import threading
 import traceback
+import zlib
 from collections import deque
 
 import psycopg2
@@ -30,7 +33,9 @@ BRAND_BATCH = 10       # posts a brand takes at once: one from each of its sourc
 CHECK_GAP = 10         # seconds between looks for brands that have new posts
 ERROR_SLEEP = 10       # seconds before retrying after an error
 PROGRESS_EVERY = 30    # seconds between progress lines
-LOCK_KEY = 726001      # advisory lock: one comment fetcher at a time
+LOCK_KEY = 726001      # advisory lock: one comment fetcher per VM (VMs share the queue)
+STUCK_AFTER = 60       # minutes after which a post still 'processing' is put back
+STUCK_CHECK = 600      # seconds between two looks for such posts
 
 
 def say(msg):
@@ -73,10 +78,11 @@ def only_one_copy():
     conn = psycopg2.connect(author_db.DB_CONNECTION, connect_timeout=15)
     conn.autocommit = True
     with conn.cursor() as cur:
-        cur.execute("SELECT pg_try_advisory_lock(%s)", (LOCK_KEY,))
+        cur.execute("SELECT pg_try_advisory_lock(%s, %s)",
+                    (LOCK_KEY, zlib.crc32(author_db.VM_NAME.encode()) & 0x7FFFFFFF))
         if not cur.fetchone()[0]:
-            sys.exit("Another comment fetcher is already running. Use --workers "
-                     "on that one instead of starting a second copy.")
+            sys.exit(f"A comment fetcher is already running on '{author_db.VM_NAME}'. Use "
+                     f"--workers on that one instead of starting a second copy.")
     return conn
 
 
@@ -116,8 +122,14 @@ def run(workers, once=False):
     known, empty = [], set()  # brands with pending posts / brands just found empty
     last_report = 0.0
     next_check = 0.0
+    next_stuck = time.time() + STUCK_CHECK
     while True:
         try:
+            if time.time() >= next_stuck:  # a VM that died leaves posts 'processing'
+                back = author_db.requeue_stuck(STUCK_AFTER)
+                if back:
+                    say(f"{back} posts were stuck for over {STUCK_AFTER} min - pending again")
+                next_stuck = time.time() + STUCK_CHECK
             if time.time() >= next_check:
                 known, empty = author_db.pending_brands(), set()
                 next_check = time.time() + CHECK_GAP
@@ -164,12 +176,12 @@ def main():
 
     run_log.set_source("comment", "fetcher")
     lock = only_one_copy()  # noqa: F841 - must stay referenced
-    returned = author_db.requeue_posts(author_db.PROCESSING)
+    returned = author_db.requeue_own_processing()
     if returned:
         say(f"{returned} unfinished posts from last time are pending again")
     if args.retry_failed:
         say(f"{author_db.requeue_posts(author_db.FAILED)} failed posts will be retried")
-    say(f"started: all brands at once, {args.workers} workers shared, {author_db.queue_size()} posts waiting. "
+    say(f"[{author_db.VM_NAME}] started: all brands at once, {args.workers} workers shared, {author_db.queue_size()} posts waiting. "
         f"Ctrl+C to stop.")
 
     try:

@@ -75,6 +75,9 @@ ALTER TABLE scraped_posts ADD COLUMN IF NOT EXISTS source_id TEXT;
 ALTER TABLE scraped_posts ADD COLUMN IF NOT EXISTS interaction SMALLINT NOT NULL DEFAULT 1;
 ALTER TABLE scraped_posts ADD COLUMN IF NOT EXISTS status SMALLINT NOT NULL DEFAULT 2;
 ALTER TABLE scraped_posts ADD COLUMN IF NOT EXISTS attempts SMALLINT NOT NULL DEFAULT 0;
+-- which comment fetcher (VM) took a post, and when: several VMs share one queue
+ALTER TABLE scraped_posts ADD COLUMN IF NOT EXISTS claimed_by TEXT;
+ALTER TABLE scraped_posts ADD COLUMN IF NOT EXISTS claimed_at TIMESTAMPTZ;
 -- only unfinished rows are indexed, so the queue stays fast and small
 CREATE INDEX IF NOT EXISTS idx_scraped_posts_queue
     ON scraped_posts(status, scraped_at) WHERE status <> 2;

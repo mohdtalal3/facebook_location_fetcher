@@ -12,6 +12,7 @@ Dialect notes (SQLite -> Postgres):
 """
 import hashlib
 import os
+import socket
 import threading
 import time
 from collections import Counter
@@ -25,6 +26,8 @@ import psycopg2.errors
 import psycopg2.extras
 
 DB_CONNECTION = os.getenv("DB_CONNECTION", "").strip()
+# names this machine in scraped_posts.claimed_by, so several VMs can share the comment queue
+VM_NAME = os.getenv("VM_NAME", "").strip() or socket.gethostname()
 
 _conn = None
 _last_use = 0.0
@@ -636,6 +639,9 @@ def claim_brand_posts(brand, limit):
     fewer than the number of the brand's sources, so every source gets a turn
     in each batch. Returns [(post_id, post_type, source_id)]."""
     def work(cur):
+        # claims of one brand take turns across VMs, so two VMs never fight over
+        # the same top rows (the loser would get nothing)
+        cur.execute("SELECT pg_advisory_xact_lock(726003, hashtext(%s))", (brand,))
         cur.execute(
             "WITH t AS ("
             "  SELECT p.post_id, p.scraped_at, "
@@ -644,12 +650,39 @@ def claim_brand_posts(brand, limit):
             "  FROM scraped_posts p LEFT JOIN sources s ON s.source_id = p.source_id "
             "  WHERE p.status = %s AND p.interaction = 1 "
             "    AND COALESCE(LOWER(s.brand), '') = %s) "
-            "UPDATE scraped_posts SET status = %s WHERE status = %s AND post_id IN ("
+            "UPDATE scraped_posts SET status = %s, claimed_by = %s, claimed_at = now() "
+            "WHERE status = %s AND post_id IN ("
             "  SELECT post_id FROM t ORDER BY rn, scraped_at "
             "  LIMIT GREATEST(%s, (SELECT COUNT(DISTINCT source_id) FROM t))) "
             "RETURNING post_id, post_type, source_id",
-            (PENDING, brand, PROCESSING, PENDING, limit))
+            (PENDING, brand, PROCESSING, VM_NAME, PENDING, limit))
         return cur.fetchall()
+    return _transaction(work)
+
+
+@_retryable
+def requeue_own_processing():
+    """Start of a comment fetcher: put back the posts THIS machine had taken and not
+    finished (stopped or crashed). Another VM's posts are left alone. Posts with no
+    owner are from before VMs were named, so they count as ours."""
+    def work(cur):
+        cur.execute("UPDATE scraped_posts SET status = %s, claimed_by = NULL, claimed_at = NULL "
+                    "WHERE status = %s AND interaction = 1 AND (claimed_by = %s OR claimed_by IS NULL)",
+                    (PENDING, PROCESSING, VM_NAME))
+        return cur.rowcount
+    return _transaction(work)
+
+
+@_retryable
+def requeue_stuck(minutes=60):
+    """Put back posts that have been 'processing' for too long, whoever took them
+    (a VM that died). Uses the database clock, so VMs in other time zones agree."""
+    def work(cur):
+        cur.execute("UPDATE scraped_posts SET status = %s, claimed_by = NULL, claimed_at = NULL "
+                    "WHERE status = %s AND interaction = 1 AND claimed_at IS NOT NULL "
+                    "AND claimed_at < now() - make_interval(mins => %s)",
+                    (PENDING, PROCESSING, minutes))
+        return cur.rowcount
     return _transaction(work)
 
 
