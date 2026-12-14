@@ -36,9 +36,12 @@ def say(msg):
     print(f"{time.strftime('%H:%M:%S')} | {msg}", flush=True)
 
 
+GAVE_UP = -1  # process() result: the post is marked failed
+
+
 def process(post_id, post_type, source_id):
-    """Fetch and save one post. Returns the number of comments, or None if
-    the attempt failed (the post is retried later)."""
+    """Fetch and save one post. Returns the number of comments, None if the
+    attempt failed (the post is retried later), or GAVE_UP if it failed for good."""
     run_log.set_source(post_type, source_id or "unknown")
     try:
         comments, post_info = fetch_comments_for_post(post_id, source_id=source_id)
@@ -57,6 +60,7 @@ def process(post_id, post_type, source_id):
             status = author_db.fail_post(post_id)
             if status == author_db.FAILED:
                 say(f"post {post_id} failed {author_db.MAX_ATTEMPTS} times - giving up: {e}")
+                return GAVE_UP
         except Exception as db_error:
             # stays 'processing'; the next start puts it back to pending
             run_log.log(f"  ❌ Could not record the failure: {db_error}")
@@ -96,7 +100,7 @@ def run(workers, once=False):
 
             if not in_flight:
                 if not idle:
-                    say(f"nothing pending ({done} done, {failed} failed attempts)"
+                    say(f"nothing pending ({done} done, {failed} failed)"
                         + ("" if once else " - waiting for new posts"))
                     idle = True
                 if once:
@@ -108,16 +112,17 @@ def run(workers, once=False):
             finished, in_flight = wait(in_flight, timeout=1, return_when=FIRST_COMPLETED)
             for future in finished:
                 result = future.result()
-                if result is None:
-                    failed += 1
+                if result is None or result == GAVE_UP:
                     fails_in_a_row += 1
+                    if result == GAVE_UP:
+                        failed += 1
                 else:
                     done += 1
                     comments += result
                     fails_in_a_row = 0
 
             if time.time() - last_report >= PROGRESS_EVERY:
-                say(f"{done} posts done, {comments} comments, {failed} failed attempts, "
+                say(f"{done} posts done, {comments} comments, {failed} failed, "
                     f"{author_db.queue_size() + len(buffer)} waiting")
                 last_report = time.time()
 
