@@ -1,48 +1,80 @@
-"""Pagination cursor storage - LOCAL per-VM file (cursors.json).
+"""Pagination cursor storage - LOCAL per-machine files, one per group/page.
 
-Each VM tracks its own scraping position. Cursors are intentionally NOT
-stored in the central Supabase DB - every VM manages its own rotation.
+    cursors/group_<id>.txt
+    cursors/page_<id>.txt
+
+Every source has its own file, so all brands can save at the same time
+without touching each other. Each file is written to a temp name and swapped
+in, so a reader never sees a half-written cursor. Cursors are intentionally
+NOT stored in the central database - every machine manages its own rotation.
+
+An old cursors.json (one big file) is moved into this folder on first use.
 """
 import json
 import os
+import re
 import threading
 
-CURSORS_FILE = "cursors.json"
-_lock = threading.Lock()  # all brands save at the same time
+CURSORS_DIR = "cursors"
+LEGACY_FILE = "cursors.json"
+
+_migrate_lock = threading.Lock()
+_migrated = False
 
 
-def _load():
-    if os.path.exists(CURSORS_FILE):
-        try:
-            with open(CURSORS_FILE) as f:
-                return json.load(f)
-        except Exception:
-            return {}
-    return {}
+def _path(kind, key):
+    name = re.sub(r"[^A-Za-z0-9_.-]", "_", f"{kind}_{key}")
+    return os.path.join(CURSORS_DIR, f"{name}.txt")
 
 
-def _write(data):
-    # write a temp file and swap it in, so a reader never sees a half-written file
-    tmp = f"{CURSORS_FILE}.tmp.{threading.get_ident()}"
+def _write(path, text):
+    os.makedirs(CURSORS_DIR, exist_ok=True)
+    tmp = f"{path}.tmp.{os.getpid()}.{threading.get_ident()}"
     with open(tmp, "w") as f:
-        json.dump(data, f, indent=2)
-    os.replace(tmp, CURSORS_FILE)
+        f.write(text)
+    os.replace(tmp, path)
+
+
+def _migrate():
+    """Once per run: split the old cursors.json into one file per source."""
+    global _migrated
+    if _migrated:
+        return
+    with _migrate_lock:
+        if _migrated:
+            return
+        if os.path.exists(LEGACY_FILE):
+            try:
+                with open(LEGACY_FILE) as f:
+                    old = json.load(f)
+                for kind, items in old.items():
+                    for key, cursor in items.items():
+                        path = _path(kind, key)
+                        if cursor and not os.path.exists(path):  # never overwrite a newer one
+                            _write(path, str(cursor))
+                os.replace(LEGACY_FILE, LEGACY_FILE + ".migrated")
+            except Exception:
+                pass  # unreadable old file: leave it, start those sources from the top
+        _migrated = True
 
 
 def save_cursor(kind, key, cursor):
-    with _lock:
-        data = _load()
-        data.setdefault(kind, {})[str(key)] = cursor
-        _write(data)
+    _migrate()
+    _write(_path(kind, key), str(cursor))
 
 
 def load_cursor(kind, key):
-    return _load().get(kind, {}).get(str(key))
+    _migrate()
+    try:
+        with open(_path(kind, key)) as f:
+            return f.read().strip() or None
+    except FileNotFoundError:
+        return None
 
 
 def clear_cursor(kind, key):
-    with _lock:
-        data = _load()
-        if str(key) in data.get(kind, {}):
-            data[kind].pop(str(key), None)
-            _write(data)
+    _migrate()
+    try:
+        os.remove(_path(kind, key))
+    except FileNotFoundError:
+        pass

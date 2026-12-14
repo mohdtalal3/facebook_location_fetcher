@@ -26,7 +26,7 @@ A login-walled profile does not need a location or profile link.
 - Linux server (`/root/facebook_location_fetcher`): the dashboard
 - Windows machine: the fillers
 - Mac: development (`python3`)
-- Each machine has its own `.env`, `cursors.json` and logs
+- Each machine has its own `.env`, `cursors/` folder (one file per source) and logs
 
 ## FILE MAP (what to read for what)
 
@@ -50,7 +50,7 @@ A login-walled profile does not need a location or profile link.
 | `throttle.py` | Per-stream rate-limit pauses: feed / comments / locations (2 min, independent) |
 | `facebook_ui.py` | Desktop GUI. Saved brands + links, "All brands", "Fetch Posts" (queues only). Simple Post tab |
 | `main.py` | CLI menu + `extract_group_id/user_id/post_id_from_url` |
-| `cursor_store.py` | Pagination cursors — LOCAL per-machine `cursors.json` (not in the DB, by design) |
+| `cursor_store.py` | Pagination cursors — LOCAL per-machine `cursors/` folder, one file per group/page (not in the DB, by design); an old `cursors.json` is split into it on first run |
 | `run_log.py` | Log files, thread-local; `mask` hides user:password in URLs |
 | `proxy_utils.py` | Rotating proxy / static proxy (GUI cookie mode) |
 | `stats.py` | Quick DB counts |
