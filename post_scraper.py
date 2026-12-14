@@ -822,7 +822,7 @@ def fetch_posts(limit=10, min_comments=0, batch_size=10, on_batch_complete=None,
             break
 
 
-        time.sleep(1)
+        time.sleep(2)  # Be nice to the server
         page_num += 1  # Increment page counter
     
     # Process any remaining posts in the final batch
