@@ -41,7 +41,7 @@ A login-walled profile does not need a location or profile link.
 | `group_post_scraper_v2.py` | Group feed pagination. Null-node guards. Reels INCLUDED |
 | `post_scraper.py` | Page feed pagination |
 | `likes_scraper.py` | Who reacted to a post. By hand it only prints; `--cookies` = full list |
-| `likes_fetcher.py` | **Saves likers**: one worker per account of fb_accounts.txt, posts = scraped_posts (like_status). Per account: at most 10,000 requests per local day (`DAILY_CAP`, counted in `likes_usage/`, survives restarts; checked between posts, then the account rests until tomorrow and its queued posts go back to the others); after a rate limit it waits 7-10 min (`RATE_LIMIT_PAUSE`) |
+| `likes_fetcher.py` | **Saves likers**: one worker per account of fb_accounts.txt, posts = scraped_posts (like_status). An account takes 5 oldest posts of ONE brand (`BRAND_BATCH`), then the next brand in line (fewest accounts on it, then served longest ago), so no brand (ALDI) holds all accounts; with one brand left, all accounts work on it. Per account: at most 10,000 requests per local day (`DAILY_CAP`, counted in `likes_usage/`, survives restarts; checked between posts, then the account rests until tomorrow and its queued posts go back to the others); after a rate limit it waits 7-10 min (`RATE_LIMIT_PAUSE`) |
 | `fb_location.py` | Lookups: `pfbid_lookup` + `get_location_mobile` (logged out), extraction regexes, `norm_profile_url` |
 | `location_filler.py` | **Logged-out filler** (main one): pfbids only for now |
 | `fb_location_filler_cookie.py` | **Logged-in filler without a browser** (account cookies + proxies) |

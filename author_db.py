@@ -773,6 +773,37 @@ def claim_like_posts(count):
 
 
 @_retryable
+def pending_like_brands():
+    """Brands that still have posts whose likes were not read ('' = posts without a brand)."""
+    def work(cur):
+        cur.execute(
+            "SELECT DISTINCT COALESCE(LOWER(s.brand), '') FROM scraped_posts p "
+            "LEFT JOIN sources s ON s.source_id = p.source_id "
+            "WHERE p.like_status = 0 AND p.source_id IS NOT NULL")
+        return [r[0] for r in cur.fetchall()]
+    return _transaction(work)
+
+
+@_retryable
+def claim_like_brand_posts(brand, count):
+    """Take the `count` oldest posts of ONE brand whose likes were not read yet
+    (retries last) and mark them processing. Returns [(post_id, source_id)]."""
+    def work(cur):
+        cur.execute(
+            "UPDATE scraped_posts SET like_status = %s WHERE post_id IN ("
+            "  SELECT p.post_id FROM scraped_posts p "
+            "  LEFT JOIN sources s ON s.source_id = p.source_id "
+            "  WHERE p.like_status = 0 AND p.source_id IS NOT NULL "
+            "    AND COALESCE(LOWER(s.brand), '') = %s "
+            "  ORDER BY p.like_attempts, p.scraped_at ASC LIMIT %s "
+            "  FOR UPDATE OF p SKIP LOCKED) "
+            "RETURNING post_id, source_id, scraped_at, like_attempts", (PROCESSING, brand, count))
+        rows = sorted(cur.fetchall(), key=lambda r: (r[3], r[2]))  # keep the order
+        return [(r[0], r[1]) for r in rows]
+    return _transaction(work)
+
+
+@_retryable
 def save_post_likes(post_id, source_id, likers):
     """Save a post's likers AND mark its likes done in ONE transaction, so a
     crash or retry never counts anyone twice.

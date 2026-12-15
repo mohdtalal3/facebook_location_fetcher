@@ -1,0 +1,96 @@
+COMMANDS  (copy and paste; run from the project folder; Ctrl+C stops any of them)
+Use "python3" on Mac/Linux, "python" on Windows.
+
+
+=== UPDATE A MACHINE (stop the fetcher first) ===
+git pull
+pip install -r requirements.txt
+
+
+=== 1. POSTS: read the feeds of the saved brands and queue the posts ===
+All brands, all posts, resume from the saved cursors, no limit:
+python3 post_fetcher.py --resume
+
+All brands from the newest posts:
+python3 post_fetcher.py
+
+One brand:
+python3 post_fetcher.py --brand Aldi
+
+Stop each source after 50 posts:
+python3 post_fetcher.py --count 50
+
+Stop after 2 hours:
+python3 post_fetcher.py --max-hours 2
+
+
+=== 2. COMMENTS: read the comments of the queued posts ===
+Needs VM_NAME=<any name> in .env (a different name on every VM).
+
+60 workers (default):
+python3 comment_fetcher.py
+
+40 workers (second VM):
+python3 comment_fetcher.py --workers 40
+
+Stop when nothing is pending:
+python3 comment_fetcher.py --once
+
+Try the failed posts again first:
+python3 comment_fetcher.py --retry-failed
+
+
+=== 3. LIKES: who reacted to the queued posts (uses fb_accounts.txt) ===
+python3 likes_fetcher.py
+
+Only the first 2 accounts:
+python3 likes_fetcher.py --accounts 2
+
+Only 20 posts, then stop:
+python3 likes_fetcher.py --limit 20
+
+Stop when nothing is pending:
+python3 likes_fetcher.py --once
+
+Try the failed posts again first:
+python3 likes_fetcher.py --retry-failed
+
+
+=== 4. LOCATIONS ===
+Logged out (continuous):
+python3 location_filler.py
+
+Logged out, once / only 500:
+python3 location_filler.py --once
+python3 location_filler.py --limit 500
+
+Logged in with cookies (fb_accounts.txt):
+python3 fb_location_filler_cookie.py
+
+Logged in, only the profiles that hit the login wall:
+python3 fb_location_filler_cookie.py --walled
+
+Logged in, AdsPower:
+python3 ads_power_filler.py
+
+
+=== 5. DASHBOARD ===
+Create / update the summary tables and the 30 minute cron job:
+python3 dashboard/setup_cron.py
+
+Start the dashboard (port 5010 unless DASHBOARD_PORT is set):
+python3 dashboard/app.py
+
+
+=== 6. CHECKS ===
+Quick counts from the database:
+python3 stats.py
+
+Test the feed requests without saving anything (4 sources in parallel):
+python3 test_feeds.py --one-per-brand --posts 50
+
+
+=== NOTES ===
+- Run only ONE comment fetcher per VM and ONE likes fetcher in total.
+- Do not run likes_fetcher.py and fb_location_filler_cookie.py on the same accounts at the same time.
+- Logs are in the logs/ folder.

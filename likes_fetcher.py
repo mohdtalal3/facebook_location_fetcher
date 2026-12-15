@@ -1,9 +1,13 @@
 """Likes fetcher: reads who reacted to the scraped posts and saves them.
 
 One worker per account of fb_accounts.txt, each through its own proxy. A
-worker takes ONE post at a time from the database, reads the full list of
-people who reacted (10 per request) and saves the post when the list is
-complete. A post that is stopped halfway is read again from the start.
+worker takes a small batch (BRAND_BATCH = 5, oldest first) of ONE brand, reads
+the full list of people who reacted to each post (10 per request) and saves a
+post when its list is complete. A post that is stopped halfway is read again
+from the start. When a worker is done with its batch it gets the next brand in
+line: the brand with the fewest workers on it, then the one served longest ago,
+so every brand gets a turn and a brand with huge posts (ALDI) cannot hold all
+accounts. When only one brand is left, all accounts work on it.
 
     python3 likes_fetcher.py                  # continuous
     python3 likes_fetcher.py --once           # stop when no post is left
@@ -48,7 +52,7 @@ DAILY_CAP = 10_000                    # requests one account may send per day (l
 USAGE_DIR = "likes_usage"             # per account: how many requests today (survives a restart)
 PAGE_DELAY = likes_scraper.PAGE_DELAY  # seconds between two pages of one post
 POST_DELAY = (5, 10)                   # seconds between two posts
-BATCH = 50                             # posts one account takes from the database at a time
+BRAND_BATCH = 5                        # posts an account takes (of one brand) at a time
 EMPTY_WAIT = 60                        # seconds before looking for new posts again
 LOCK_KEY = 726002                      # advisory lock: one likes fetcher at a time
 
@@ -112,6 +116,21 @@ class Run:
         self.lock = threading.Lock()
         self.left = limit  # posts still to take, None = no limit
         self.posts = self.people = 0
+        self.active = {}   # brand -> accounts working on it now
+        self.served = {}   # brand -> when it last got a batch
+
+    def choose(self, brands):
+        """The brand that needs an account most: fewest accounts on it, then
+        served longest ago. Marks it as taken."""
+        with self.lock:
+            brand = min(brands, key=lambda b: (self.active.get(b, 0), self.served.get(b, 0)))
+            self.active[brand] = self.active.get(brand, 0) + 1
+            self.served[brand] = time.time()
+            return brand
+
+    def leave(self, brand):
+        with self.lock:
+            self.active[brand] = max(0, self.active.get(brand, 0) - 1)
 
     def take(self):
         with self.lock:
@@ -128,6 +147,7 @@ class Worker:
         self.account, self.run, self.once = account, run, once
         self.tag = account.tag
         self.queue = []  # posts taken from the database, not read yet
+        self.brand = None  # the brand of that batch
         self.usage = Usage(self.tag)
         self.next_rest = time.time() + random.uniform(*RUN_BEFORE_REST)
 
@@ -152,12 +172,7 @@ class Worker:
         accounts and rest until tomorrow. Returns False in a one-off run (--once /
         --limit), where this account is simply done."""
         used = self.usage.today()
-        for post in self.queue:
-            try:
-                author_db.release_like_post(post[0])
-            except Exception as e:
-                run_log.log(f"could not release {post[0]}: {e}")
-        self.queue = []
+        self.drop_queue()
         if self.once or self.run.left is not None:
             say(self.tag, f"🌙 daily cap reached ({used:,} requests) - this account is done for today")
             return False
@@ -203,12 +218,38 @@ class Worker:
         try:
             self.loop(login)
         finally:  # posts taken but never started go back to the others
-            for post in self.queue:
-                try:
-                    author_db.release_like_post(post[0])
-                except Exception as e:
-                    run_log.log(f"could not release {post[0]}: {e}")
-            self.queue = []
+            self.drop_queue()
+
+    def drop_queue(self):
+        """Give the posts of the batch that were not started back."""
+        for post in self.queue:
+            try:
+                author_db.release_like_post(post[0])
+            except Exception as e:
+                run_log.log(f"could not release {post[0]}: {e}")
+        self.queue = []
+        self.end_batch()
+
+    def end_batch(self):
+        if self.brand is not None:
+            self.run.leave(self.brand)
+            self.brand = None
+
+    def next_batch(self):
+        """BRAND_BATCH oldest posts of the brand that needs an account most."""
+        tried = set()
+        while True:
+            brands = [b for b in author_db.pending_like_brands() if b not in tried]
+            if not brands:
+                return []
+            brand = self.run.choose(brands)
+            posts = author_db.claim_like_brand_posts(brand, BRAND_BATCH)
+            if posts:
+                self.brand = brand
+                say(self.tag, f"▶ {brand or '(no brand)'}: {len(posts)} posts")
+                return posts
+            self.run.leave(brand)
+            tried.add(brand)
 
     def loop(self, login):
         fails = 0
@@ -222,7 +263,8 @@ class Worker:
             post = None
             try:
                 if not self.queue:
-                    self.queue = author_db.claim_like_posts(BATCH)
+                    self.end_batch()
+                    self.queue = self.next_batch()
                 if not self.queue:
                     if self.once or self.run.left is not None:
                         break
