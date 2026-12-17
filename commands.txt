@@ -56,6 +56,23 @@ Try the failed posts again first:
 python3 likes_fetcher.py --retry-failed
 
 
+=== 3b. LIKES (mobile/iOS app API - reads page posts too) ===
+Add new accounts (pasted name=/username=/password=/fakey=/proxy= blocks) to the DB, no login yet:
+python3 mobile_login.py --import-accounts accounts.txt
+
+Log in every account that doesn't have a token yet:
+python3 mobile_login.py --db
+
+Also re-login accounts that already have a token:
+python3 mobile_login.py --db --all
+
+Run the fetcher (reads mobile_accounts in the DB, falls back from FB_IOS_TOKENS in .env):
+python3 likes_fetcher_mobile.py
+
+Check a token is still good:
+python3 ios_likes_test.py
+
+
 === 4. LOCATIONS ===
 Logged out (continuous):
 python3 location_filler.py

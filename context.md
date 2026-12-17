@@ -54,9 +54,15 @@ A login-walled profile does not need a location or profile link.
 | `run_log.py` | Log files, thread-local; `mask` hides user:password in URLs |
 | `proxy_utils.py` | Rotating proxy / static proxy (GUI cookie mode) |
 | `stats.py` | Quick DB counts |
-| `migrate_to_supabase.py` | Old one-time SQLite → Postgres migration (already done) |
 | `single_post_image.py` | Image fetch for the Simple Post tab |
-| `data.txt` | Brand group/page URLs. The GUI uses the `saved_links` table, not this file |
+| `mobile_login.py` | **Mints iOS-app access tokens** by reverse-engineered login (see MOBILE LOGIN below). `--import-accounts <file>`, `--db` / `--db --all`, or standalone `--username/--password/--fakey` |
+| `likes_fetcher_mobile.py` | **Saves likers via the iOS app API** (reads page posts too, which the cookie-based `likes_fetcher.py`/web API cannot). One worker per token from `mobile_accounts` (DB) or `FB_IOS_TOKENS` (.env), each through its own bound proxy. Same brand rotation, pacing and daily cap as `likes_fetcher.py` |
+| `ios_likes_test.py` | Quick check: is a token (DB or .env) still good? Prints total likes on a test post |
+| `extras/` | Old/unrelated files moved out of the way (reverse-engineering captures, one-time migration scripts, stale credential files). Gitignored - nothing here is tracked |
+
+Moved to `extras/` (see above): `migrate_to_supabase.py` (old one-time SQLite →
+Postgres migration, already done), `data.txt` (brand group/page URLs - the GUI
+uses the `saved_links` table, not this file).
 
 ## DATABASE (self-hosted Supabase on Openship, moved Dec 2026)
 
@@ -82,6 +88,9 @@ scraped_posts:  post_id (PK), post_type, source_id, interaction, status,
 pfbid_map:      pfbid (PK) → numeric_id  ← repeat sightings = 0 requests
 brand_summary / source_summary: precomputed dashboard numbers
 match_log:      one row per matching batch
+mobile_accounts: username (PK), password, fakey, proxy, device (jsonb),
+                token, uid, token_minted_at, last_attempt_at, last_error
+                ← mobile_login.py / likes_fetcher_mobile.py
 ```
 
 `brand_summary`, `source_summary`, `match_log`, the matched columns and
@@ -144,6 +153,74 @@ show reaction counts but no names even logged in.
 Gender of a login-walled profile cannot be read logged out (open profiles have
 `"gender"` on the www profile page). Guessing from first name against known
 authors tested 99.4% correct on 84% of people - NOT built.
+
+### Mobile login + likes_fetcher_mobile.py (iOS app API, reverse-engineered)
+
+Why this exists: the cookie-based web scraper (`likes_scraper.py`/`likes_fetcher.py`)
+returns an EMPTY reactor list for PAGE posts (confirmed: posts with a "done,
+0 likers" status genuinely have hundreds of reactors when read the way the
+real iOS app reads them). The iOS app's own GraphQL API
+(`FBAllReactorsOfContentQuery`, 50 people/page incl. gender, works for both
+group AND page posts) needs a per-ACCOUNT `Authorization: OAuth <user token>`
+header, not cookies - so getting that token means logging in as the iOS app
+does, which Facebook does not document and actively obfuscates.
+
+**mobile_login.py** reverse-engineers that login byte-for-byte (confirmed
+empirically against real accounts, not from assumption):
+```
+password field: "#PWD_WILDE:2:<unix_ts>:<base64 payload>"
+  payload = version(1) + key_id(1) + iv(12) + rsa_len(2, LE) + rsa(key_len)
+            + gcm_tag(16) + gcm_ciphertext
+  AES-256-GCM encrypts the password (associated_data = the timestamp string)
+  RSA-PKCS1v15 (NOT OAEP) encrypts the AES key
+  the RSA public key is NOT embedded in the app - fetched live per login from
+  graph.facebook.com/pwd_key_fetch (cached per device_id for its seconds_to_live)
+every pre-login graph.facebook.com call needs the app-level header
+  Authorization: OAuth 6628568379|c1e620fa708a1d5696fb991c1bde5662
+login: FBBloksActionRootQuery-com.bloks.www.bloks.caa.login.async.send_login_request
+2FA (if needed): the context is rendered through
+  com.bloks.www.two_step_verification.entrypoint first (FBBloksAppRootQuery,
+  its own client_doc_id - calling verify_code.async directly on some accounts'
+  contexts crashes with a generic field_exception), THEN
+  com.bloks.www.two_step_verification.verify_code.async with the TOTP code
+flow_source ("two_factor_login", "pre_authentication", ...) VARIES per account
+  and must be echoed back exactly as the login step sent it, not assumed
+```
+Device identity (`device_id`, `machine_id`, `cloud_trust_token`,
+`secure_family_device_id`, `waterfall_id`) is generated once per account and
+SAVED (`mobile_accounts.device`, jsonb) - reused on every later login so it
+keeps looking like the same phone. **Never switch an account between no-proxy
+and a proxy, or between two different proxies, across logins** - a login from
+a new/unrecognized network the account hasn't used before reads as suspicious
+and can trigger a checkpoint on an otherwise-healthy account (seen live).
+
+```
+python3 mobile_login.py --import-accounts accounts.txt   # pasted blocks -> mobile_accounts, no login
+python3 mobile_login.py --db                              # logs in every account with no token yet
+python3 mobile_login.py --db --all                        # also re-logs in accounts that already have one
+```
+Accounts file: blank-line-separated `name=/username=/password=/fakey=/proxy=`
+blocks (`proxy` = `host:port:user:pass`, one proxy per account - bind it from
+the very first login and never change it). 8s pacing between accounts
+(`--delay`) to avoid the throttling seen from rapid repeat logins on one
+account. A failed login (`LoginFailed`) or crash is recorded in
+`mobile_accounts.last_error`/`last_attempt_at`, not retried automatically.
+
+**likes_fetcher_mobile.py** then reads: `load_accounts()` prefers `.env`
+(`FB_IOS_TOKENS`, comma separated, no proxy) and falls back to
+`mobile_accounts` in the DB (each with its own bound proxy) when `.env` is
+empty. One `MobileWorker` per account/token, reusing `likes_fetcher.py`'s
+`Worker.loop()` as-is (same brand batches/pauses/daily cap/MAX_FAILS - see
+FILE MAP). Tokens are loaded ONCE at process start; a token minted later
+(or a dead one refreshed via `mobile_login.py --db`) only takes effect on the
+NEXT run, not inside an already-running process. A token that comes back
+expired/invalidated (codes in `TOKEN_EXPIRED`) is treated as `LoggedOut`:
+that one worker releases its queue and stops for the rest of the run, same as
+a dead cookie does in `likes_fetcher.py` - no auto re-login mid-run.
+
+Server hard-caps `FBAllReactorsOfContentQuery` at 50 people per page
+(confirmed: asking for `count=100`/`200` silently still returns 50) - `PAGE_SIZE
+= 50` is already at the real ceiling, not a tunable choice.
 
 ### location_filler.py (logged out)
 ```
@@ -220,6 +297,8 @@ FB_ACCOUNTS_FILE      optional, default fb_accounts.txt
 ADS_POWER             AdsPower API key
 ADSPOWER_PROFILES     profile ids, comma separated (or PROFILE; empty = all)
 ADSPOWER_API_BASE, ADSPOWER_WAIT, ADSPOWER_TABS
+FB_IOS_TOKENS         optional, comma separated iOS tokens (likes_fetcher_mobile.py,
+                      ios_likes_test.py); empty = read mobile_accounts from the DB instead
 ```
 
 ## COMMANDS

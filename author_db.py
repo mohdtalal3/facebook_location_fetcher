@@ -807,7 +807,7 @@ def claim_like_brand_posts(brand, count):
 def save_post_likes(post_id, source_id, likers):
     """Save a post's likers AND mark its likes done in ONE transaction, so a
     crash or retry never counts anyone twice.
-    likers: [{"user_id", "first_name", "last_name", "profile_url"}]"""
+    likers: [{"user_id", "first_name", "last_name", "profile_url", "gender" (optional)}]"""
     now = _now()
     likers = sorted(likers, key=lambda p: p["user_id"])  # same lock order as comments
 
@@ -819,17 +819,19 @@ def save_post_likes(post_id, source_id, likers):
             return
         psycopg2.extras.execute_values(cur, """
             INSERT INTO authors (user_id, first_name, last_name, profile_url,
-                                 updated_at, status, comment_count, like_count)
+                                 updated_at, gender, status, comment_count, like_count)
             VALUES %s
             ON CONFLICT (user_id) DO UPDATE SET
                 like_count = authors.like_count + 1,
                 first_name = COALESCE(authors.first_name, EXCLUDED.first_name),
                 last_name  = COALESCE(authors.last_name,  EXCLUDED.last_name),
                 profile_url = COALESCE(authors.profile_url, EXCLUDED.profile_url),
+                gender = COALESCE(authors.gender, EXCLUDED.gender),
                 updated_at = EXCLUDED.updated_at""",
-            [(p["user_id"], p["first_name"], p["last_name"], p["profile_url"], now)
+            [(p["user_id"], p["first_name"], p["last_name"], p["profile_url"], now,
+              p.get("gender"))
              for p in likers],
-            template="(%s, %s, %s, %s, %s, 'pending', 0, 1)")
+            template="(%s, %s, %s, %s, %s, %s, 'pending', 0, 1)")
         psycopg2.extras.execute_values(cur, """
             INSERT INTO author_sources (user_id, source_id, first_seen, last_seen,
                                         sightings, interaction, likes)
@@ -901,3 +903,58 @@ def save_brand_links(brand, urls):
 @_retryable
 def set_saved_source_id(url, source_id):
     execute("UPDATE saved_links SET source_id = %s WHERE url = %s", (str(source_id), url))
+
+
+# ---------------------------------------------------------------------------
+# Mobile accounts (mobile_login.py / likes_fetcher_mobile.py)
+# ---------------------------------------------------------------------------
+@_retryable
+def upsert_mobile_account(username, password, fakey=None, proxy=None):
+    """Add or update an account's login credentials (token/device untouched)."""
+    execute(
+        "INSERT INTO mobile_accounts (username, password, fakey, proxy) VALUES (%s, %s, %s, %s) "
+        "ON CONFLICT (username) DO UPDATE SET password = EXCLUDED.password, "
+        "fakey = EXCLUDED.fakey, proxy = EXCLUDED.proxy",
+        (username, password, fakey, proxy))
+
+
+@_retryable
+def mobile_accounts(need_login_only=False):
+    """[{username, password, fakey, proxy, device, token, uid}, ...].
+    need_login_only=True skips accounts that already have a token."""
+    sql = ("SELECT username, password, fakey, proxy, device, token, uid FROM mobile_accounts")
+    if need_login_only:
+        sql += " WHERE token IS NULL"
+    rows = fetch_all(sql + " ORDER BY username")
+    cols = ("username", "password", "fakey", "proxy", "device", "token", "uid")
+    return [dict(zip(cols, r)) for r in rows]
+
+
+@_retryable
+def save_mobile_login(username, token, uid, device):
+    """A successful login: token + the device identity used (reused next time)."""
+    execute(
+        "UPDATE mobile_accounts SET token = %s, uid = %s, device = %s, "
+        "token_minted_at = NOW(), last_attempt_at = NOW(), last_error = NULL WHERE username = %s",
+        (token, str(uid) if uid else None, psycopg2.extras.Json(device), username))
+
+
+@_retryable
+def save_mobile_login_failure(username, error):
+    execute(
+        "UPDATE mobile_accounts SET last_attempt_at = NOW(), last_error = %s WHERE username = %s",
+        (str(error)[:500], username))
+
+
+@_retryable
+def active_mobile_tokens():
+    """Tokens ready for likes_fetcher_mobile.py to use."""
+    rows = fetch_all("SELECT token FROM mobile_accounts WHERE token IS NOT NULL")
+    return [r[0] for r in rows]
+
+
+def active_mobile_accounts():
+    """[{username, token, proxy}, ...] - each account's own bound proxy, so
+    likes requests go out the same way its login did (not this machine's IP)."""
+    rows = fetch_all("SELECT username, token, proxy FROM mobile_accounts WHERE token IS NOT NULL")
+    return [{"username": r[0], "token": r[1], "proxy": r[2]} for r in rows]

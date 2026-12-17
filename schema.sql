@@ -124,3 +124,20 @@ ALTER TABLE scraped_posts ADD COLUMN IF NOT EXISTS like_status SMALLINT NOT NULL
 ALTER TABLE scraped_posts ADD COLUMN IF NOT EXISTS like_attempts SMALLINT NOT NULL DEFAULT 0;
 CREATE INDEX IF NOT EXISTS idx_scraped_posts_likes
     ON scraped_posts(like_attempts, scraped_at DESC) WHERE like_status = 0;
+
+-- ---- mobile accounts (mobile_login.py / likes_fetcher_mobile.py) ----
+-- Login credentials + minted iOS-app tokens for the accounts used to read
+-- reactors on page posts (the web scraper can't). device_id/machine_id are
+-- kept so repeat logins for the same account reuse the same simulated phone.
+CREATE TABLE IF NOT EXISTS mobile_accounts (
+    username      TEXT PRIMARY KEY,
+    password      TEXT NOT NULL,
+    fakey         TEXT,                 -- base32 TOTP secret
+    proxy         TEXT,                 -- host:port:user:pass
+    device        JSONB,                -- device_id/machine_id/etc, set on first login
+    token         TEXT,
+    uid           TEXT,
+    token_minted_at TIMESTAMPTZ,
+    last_attempt_at TIMESTAMPTZ,
+    last_error    TEXT
+);
