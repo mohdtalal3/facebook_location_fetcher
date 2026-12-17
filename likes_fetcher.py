@@ -15,8 +15,8 @@ accounts. When only one brand is left, all accounts work on it.
     python3 likes_fetcher.py --accounts 2     # use only the first 2 accounts
     python3 likes_fetcher.py --retry-failed   # try failed posts again first
 
-Each account sends at most DAILY_CAP (10,000) requests a day, counted per local
-date in likes_usage/; after a rate limit it waits 7-10 minutes.
+Each account sends at most DAILY_CAP (100,000, or LIKES_DAILY_CAP in .env) requests
+a day, counted per local date in likes_usage/; after a rate limit it waits 7-10 minutes.
 
 Run only ONE copy, and do not run the cookie location filler on the same
 accounts at the same time.
@@ -48,7 +48,7 @@ from fb_location_filler_cookie import (MAX_FAILS, REST_TIME,
                                        load_accounts)
 
 RATE_LIMIT_PAUSE = (7 * 60, 10 * 60)  # seconds one account waits after a rate-limit reply
-DAILY_CAP = 10_000                    # requests one account may send per day (local date)
+DAILY_CAP = int(os.getenv("LIKES_DAILY_CAP", 100_000))  # requests/account/day (local date)
 USAGE_DIR = "likes_usage"             # per account: how many requests today (survives a restart)
 PAGE_DELAY = likes_scraper.PAGE_DELAY  # seconds between two pages of one post
 POST_DELAY = (5, 10)                   # seconds between two posts
