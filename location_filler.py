@@ -182,6 +182,8 @@ def stop():
 
 if __name__ == "__main__":
     import sys
+    import usage
+    usage.install("location_filler")
     if "--limit" in sys.argv:
         fill_pending(int(sys.argv[sys.argv.index("--limit") + 1]))
     elif "--once" in sys.argv:

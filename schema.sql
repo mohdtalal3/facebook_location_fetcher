@@ -141,3 +141,15 @@ CREATE TABLE IF NOT EXISTS mobile_accounts (
     last_attempt_at TIMESTAMPTZ,
     last_error    TEXT
 );
+
+-- ---- bandwidth per VM (usage.py): bytes our scrapers send/receive, per day ----
+CREATE TABLE IF NOT EXISTS vm_usage (
+    vm         TEXT NOT NULL,
+    day        DATE NOT NULL,
+    tool       TEXT NOT NULL,
+    bytes_down BIGINT NOT NULL DEFAULT 0,
+    bytes_up   BIGINT NOT NULL DEFAULT 0,
+    requests   BIGINT NOT NULL DEFAULT 0,
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    PRIMARY KEY (vm, day, tool)
+);

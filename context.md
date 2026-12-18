@@ -88,6 +88,8 @@ scraped_posts:  post_id (PK), post_type, source_id, interaction, status,
 pfbid_map:      pfbid (PK) → numeric_id  ← repeat sightings = 0 requests
 brand_summary / source_summary: precomputed dashboard numbers
 match_log:      one row per matching batch
+vm_usage:       (vm, day, tool) PK, bytes_down, bytes_up, requests  ← usage.py: bandwidth per VM,
+                added every 10 min (atomic +=), not counted: likes_fetcher_mobile, AdsPower browser
 mobile_accounts: username (PK), password, fakey, proxy, device (jsonb),
                 token, uid, token_minted_at, last_attempt_at, last_error
                 ← mobile_login.py / likes_fetcher_mobile.py

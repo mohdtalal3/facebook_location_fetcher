@@ -25,6 +25,7 @@ import psycopg2
 
 import author_db
 import run_log
+import usage
 from author_pipeline import _aggregate, fetch_comments_for_post
 
 WORKERS = 60           # posts worked on at once, shared by all brands that have posts
@@ -175,6 +176,7 @@ def main():
     args = parser.parse_args()
 
     run_log.set_source("comment", "fetcher")
+    usage.install("comment_fetcher")
     lock = only_one_copy()  # noqa: F841 - must stay referenced
     returned = author_db.requeue_own_processing()
     if returned:
@@ -196,6 +198,7 @@ def main():
             say(f"stopped. Could not give the unfinished posts back ({e}); they become "
                 f"pending on the next start, or after {STUCK_AFTER} min on another VM.")
         sys.stdout.flush()
+        usage.flush()
         os._exit(0)
 
 

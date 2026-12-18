@@ -41,6 +41,7 @@ import psycopg2
 import author_db
 import likes_scraper
 import run_log
+import usage
 from author_pipeline import _split_name
 from fb_location import norm_profile_url
 from fb_location_filler_cookie import (MAX_FAILS, REST_TIME,
@@ -325,6 +326,7 @@ def main():
     args = ap.parse_args()
 
     run_log.set_source("likes", "fetcher")
+    usage.install("likes_fetcher")
     accounts = load_accounts()[:args.accounts]
     if not accounts:
         raise SystemExit("No usable account in fb_accounts.txt")
@@ -351,6 +353,7 @@ def main():
         for t in threads:
             t.join(timeout=40)
     say("-", f"finished: {run.posts} posts, {run.people:,} people saved")
+    usage.flush()
     os._exit(0)
 
 

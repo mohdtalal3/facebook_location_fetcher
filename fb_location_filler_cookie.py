@@ -39,6 +39,7 @@ load_dotenv()
 
 import author_db
 import run_log
+import usage
 import throttle
 from ads_power_filler import _push  # same saving rules as the AdsPower filler
 from fb_location import (BROWSER_HEADERS, PFBID_REDIRECT_RE, norm_profile_url,
@@ -325,6 +326,7 @@ def main():
     ap.add_argument("--test", nargs="+", metavar="ID", help="look up and print, save nothing")
     args = ap.parse_args()
 
+    usage.install("location_filler_cookie")
     accounts = load_accounts()
     if not accounts:
         raise SystemExit(f"No usable account in {ACCOUNTS_FILE}")

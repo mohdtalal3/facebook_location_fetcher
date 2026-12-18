@@ -24,6 +24,7 @@ from concurrent.futures import ThreadPoolExecutor
 import author_db
 import cursor_store
 import run_log
+import usage
 from group_post_scraper_v2 import fetch_posts as fetch_group_posts
 from post_scraper import fetch_posts as fetch_page_posts
 from main import extract_group_id_from_url, extract_user_id_from_url
@@ -255,6 +256,7 @@ def main():
         print(f"{time.strftime('%H:%M:%S')} | {run_log.mask(str(message))}", flush=True)
 
     run_log.set_source("post", "fetcher")
+    usage.install("post_fetcher")
     log(f"{len(links)} links, {'resuming' if args.resume else 'from the newest posts'}, "
         f"{args.count or 'all'} posts per source. Ctrl+C to stop.")
     try:
@@ -264,6 +266,7 @@ def main():
     except KeyboardInterrupt:
         log("stopped. Cursors of finished turns are saved.")
         sys.stdout.flush()
+        usage.flush()
         os._exit(0)
     log(summary)
 
