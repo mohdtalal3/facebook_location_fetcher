@@ -113,6 +113,17 @@ def fmt_num(value):
 app.jinja_env.filters["fmt_num"] = fmt_num
 
 
+def fmt_bytes(value):
+    value = value or 0
+    for unit in ("B", "KB", "MB", "GB"):
+        if value < 1024 or unit == "GB":
+            return f"{value:,.0f} {unit}" if unit == "B" else f"{value:,.2f} {unit}"
+        value /= 1024
+
+
+app.jinja_env.filters["fmt_bytes"] = fmt_bytes
+
+
 def brand_ctx():
     """Selected brand lives in the session (set on /select-brand);
     every page then works on that brand's data only."""
@@ -160,6 +171,25 @@ def matches():
         per_brand=per_brand,
         sources=db.match_sources(brand or None),
         state=matcher.state)
+
+
+@app.route("/usage")
+@login_required
+def usage():
+    days = request.args.get("days", 7, type=int)
+    days = days if days in (1, 7, 30) else 7
+    rows = db.usage_rows(days)
+    by_vm, by_tool, by_day = {}, {}, {}
+    for vm, day, tool, down, up, reqs in rows:
+        for table, key in ((by_vm, vm), (by_tool, (vm, tool)), (by_day, (day, vm))):
+            t = table.setdefault(key, [0, 0, 0])
+            t[0] += down; t[1] += up; t[2] += reqs
+    total = [sum(v[i] for v in by_vm.values()) for i in range(3)]
+    return render_template(
+        "usage.html", active="usage", days=days, total=total,
+        by_vm=sorted(by_vm.items(), key=lambda kv: -(kv[1][0] + kv[1][1])),
+        by_tool=sorted(by_tool.items(), key=lambda kv: (kv[0][0], -(kv[1][0] + kv[1][1]))),
+        by_day=sorted(by_day.items(), key=lambda kv: (kv[0][0], kv[0][1]), reverse=True))
 
 
 @app.route("/export", methods=["GET", "POST"])

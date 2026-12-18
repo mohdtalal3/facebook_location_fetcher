@@ -160,6 +160,16 @@ def export_counts(brands):
     return {b: got.get(b, 0) for b in brands}
 
 
+def usage_rows(days):
+    """[(vm, day, tool, bytes_down, bytes_up, requests)] for the last `days` days
+    (1 = today only). Empty until a fetcher has saved its first usage."""
+    try:
+        return _q("SELECT vm, day, tool, bytes_down, bytes_up, requests FROM vm_usage "
+                  "WHERE day > CURRENT_DATE - %s ORDER BY day DESC, vm, tool", (days,))
+    except Exception:
+        return []
+
+
 def match_brands():
     """Per-brand match counts from brand_summary."""
     rows = _q("SELECT brand, numeric_ids, checked, matched, matched2 FROM brand_summary "
