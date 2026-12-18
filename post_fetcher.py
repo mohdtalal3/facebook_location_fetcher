@@ -56,14 +56,14 @@ def _resolve(links, cookies, group_doc_id, page_doc_id, resume, log):
                 log(f"[Source {idx}] ❌ Could not extract ID from {url}")
                 continue
             author_db.set_saved_source_id(url, source_id)  # no-op for unsaved links
-        # register the source (and its brand) before any of its posts are queued
-        author_db.upsert_source(source_id, "group" if group else "page", None,
-                                url=url, brand=brand)
         sources.append({"idx": idx, "id": source_id, "brand": brand, "url": url,
                         "type": "group_post" if group else "page_post",
                         "doc_id": group_doc_id if group else page_doc_id,
                         "resume_next": resume, "fetched": 0, "errors": 0})
         log(f"[Source {idx}] ✅ {brand or 'no brand'}: {'group' if group else 'page'} {source_id}")
+    # register the sources (and their brands) before any of their posts are queued
+    author_db.upsert_sources([(s["id"], "group" if s["type"] == "group_post" else "page",
+                               None, s["url"], s["brand"]) for s in sources])
     return sources
 
 

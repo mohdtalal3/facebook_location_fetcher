@@ -360,6 +360,23 @@ def save_mapping(pfbid, numeric_id):
 
 
 @_retryable
+def upsert_sources(rows):
+    """upsert_source for many at once, in one round trip.
+    rows: [(source_id, source_type, name, url, brand)]"""
+    unique = {str(r[0]): (str(r[0]),) + tuple(r[1:]) for r in rows}  # one row per id
+    if not unique:
+        return
+    _transaction(lambda cur: psycopg2.extras.execute_values(cur, """
+        INSERT INTO sources (source_id, type, name, url, brand) VALUES %s
+        ON CONFLICT (source_id) DO UPDATE SET
+            type  = COALESCE(NULLIF(EXCLUDED.type,  ''), sources.type),
+            name  = COALESCE(NULLIF(EXCLUDED.name,  ''), sources.name),
+            url   = COALESCE(NULLIF(EXCLUDED.url,   ''), sources.url),
+            brand = COALESCE(NULLIF(EXCLUDED.brand, ''), sources.brand)""",
+        [unique[k] for k in sorted(unique)]))
+
+
+@_retryable
 def upsert_source(source_id, source_type, name=None, url=None, brand=None):
     """Register/update a scraped group or page. brand tags the source with
     a client brand (e.g. 'aldi', 'tj') for per-brand exports."""
