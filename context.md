@@ -84,6 +84,8 @@ saved_links:    (brand, url) PK, source_id (cached), position
 scraped_posts:  post_id (PK), post_type, source_id, interaction, status,
                 attempts, scraped_at,    ← dedup AND the comment queue
                 like_status, like_attempts   ← likes_fetcher.py
+                feedback_id  ← saved by post_fetcher (the id the likes API needs); likes_fetcher_mobile
+                uses it, else falls back to the web lookup (likes_scraper.feedback_id)
                 status 0=pending 1=processing 2=done 3=failed (3 attempts)
 pfbid_map:      pfbid (PK) → numeric_id  ← repeat sightings = 0 requests
 brand_summary / source_summary: precomputed dashboard numbers

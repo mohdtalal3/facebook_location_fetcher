@@ -10,6 +10,7 @@ Dialect notes (SQLite -> Postgres):
     MAX(a, b) scalar           -> GREATEST(a, b)
     PRAGMA migrations          -> CREATE TABLE IF NOT EXISTS + ADD COLUMN IF NOT EXISTS
 """
+import base64
 import hashlib
 import os
 import socket
@@ -606,19 +607,52 @@ def _transaction(work):
             raise
 
 
+def _valid_feedback_id(value):
+    """The id if it is a real feedback id (base64 of "feedback:..."), else None -
+    a wrong value saved here would send likes to the wrong post."""
+    try:
+        if value and base64.b64decode(value, validate=True).startswith(b"feedback:"):
+            return value
+    except Exception:
+        pass
+    return None
+
+
 @_retryable
 def queue_posts(posts):
-    """Add [(post_id, post_type, source_id)] as pending in one insert. Known
-    posts (any status) are left alone. Returns {source_id: new posts}."""
-    unique = {str(p): (t, str(s)) for p, t, s in posts if p}
-    rows = [(p, t, s, 1, PENDING, _now()) for p, (t, s) in unique.items()]
+    """Add [(post_id, post_type, source_id[, feedback_id])] as pending in one
+    insert. Known posts (any status) keep everything except a missing
+    feedback_id, which is filled in. Returns {source_id: new posts}."""
+    unique = {}
+    for p in posts:
+        if p[0]:
+            unique[str(p[0])] = (p[1], str(p[2]), _valid_feedback_id(p[3] if len(p) > 3 else None))
+    rows = [(p, t, s, 1, PENDING, _now(), f) for p, (t, s, f) in unique.items()]
     if not rows:
         return {}
-    return _transaction(lambda cur: Counter(r[0] for r in psycopg2.extras.execute_values(
-        cur,
-        "INSERT INTO scraped_posts (post_id, post_type, source_id, interaction, status, scraped_at) "
-        "VALUES %s ON CONFLICT (post_id) DO NOTHING RETURNING source_id",
-        rows, fetch=True)))
+
+    def work(cur):
+        inserted = psycopg2.extras.execute_values(
+            cur,
+            "INSERT INTO scraped_posts (post_id, post_type, source_id, interaction, status, "
+            "scraped_at, feedback_id) VALUES %s ON CONFLICT (post_id) DO NOTHING RETURNING source_id",
+            rows, fetch=True)
+        known = sorted((r[0], r[6]) for r in rows if r[6])  # fixed order avoids deadlocks
+        if known:
+            psycopg2.extras.execute_values(
+                cur,
+                "UPDATE scraped_posts p SET feedback_id = v.fid FROM (VALUES %s) AS v(post_id, fid) "
+                "WHERE p.post_id = v.post_id AND p.feedback_id IS NULL",
+                known)
+        return Counter(r[0] for r in inserted)
+    return _transaction(work)
+
+
+@_retryable
+def post_feedback_id(post_id):
+    """The saved feedback id of a post, or None (not saved yet)."""
+    rows = fetch_all("SELECT feedback_id FROM scraped_posts WHERE post_id = %s", (str(post_id),))
+    return _valid_feedback_id(rows[0][0]) if rows else None
 
 
 @_retryable

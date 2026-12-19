@@ -187,7 +187,10 @@ class MobileWorker(likes_fetcher.Worker):
     def read_post(self, client, post_id, source_id):
         """The whole list of one post, saved when complete. Returns the number
         of people, or None if stopped before the end (nothing saved)."""
-        target = likes_scraper.feedback_id(post_id, source_id)  # the post's feedback id
+        target = author_db.post_feedback_id(post_id)  # saved by post_fetcher: no lookup
+        saved = bool(target)
+        if not target:
+            target = likes_scraper.feedback_id(post_id, source_id)  # the web lookup
         found, cursor = {}, None
         while not self.run.stop.is_set():
             try:
@@ -195,6 +198,11 @@ class MobileWorker(likes_fetcher.Worker):
                 page, cursor = client.page(target, cursor)
             except RateLimited:  # wait here, so the pages read are not lost
                 self.rate_limit_wait()
+                continue
+            except NoFeedback:
+                if not saved or cursor:  # the saved id gave nothing: ask the web lookup once
+                    raise
+                target, saved = likes_scraper.feedback_id(post_id, source_id), False
                 continue
             before = len(found)
             for p in page:

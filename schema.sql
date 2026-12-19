@@ -78,6 +78,8 @@ ALTER TABLE scraped_posts ADD COLUMN IF NOT EXISTS attempts SMALLINT NOT NULL DE
 -- which comment fetcher (VM) took a post, and when: several VMs share one queue
 ALTER TABLE scraped_posts ADD COLUMN IF NOT EXISTS claimed_by TEXT;
 ALTER TABLE scraped_posts ADD COLUMN IF NOT EXISTS claimed_at TIMESTAMPTZ;
+-- the post's feedback id (what the likes API needs), saved by post_fetcher so likes need no lookup
+ALTER TABLE scraped_posts ADD COLUMN IF NOT EXISTS feedback_id TEXT;
 -- only unfinished rows are indexed, so the queue stays fast and small
 CREATE INDEX IF NOT EXISTS idx_scraped_posts_queue
     ON scraped_posts(status, scraped_at) WHERE status <> 2;

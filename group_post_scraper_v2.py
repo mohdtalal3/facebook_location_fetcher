@@ -551,6 +551,7 @@ def extract_post_data(node, group_name=None):
     post_data = {
         'id': node.get('id'),
         'post_id': post_id,
+        'feedback_id': (node.get('feedback') or {}).get('id'),
         'message': message,
         'comment_count': comment_count,
         'group_name': group_name,

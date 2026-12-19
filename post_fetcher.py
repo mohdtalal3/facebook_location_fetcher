@@ -90,7 +90,7 @@ def _save_wave(wave, results, log):
     """Save all the wave's posts in one insert, THEN move the feed cursors, so
     a crash or database error never skips posts.
     Returns {source_id: new posts}, None on failure."""
-    rows = [(p.get("post_id"), src["type"], src["id"])
+    rows = [(p.get("post_id"), src["type"], src["id"], p.get("feedback_id"))
             for src, result in zip(wave, results) if result for p in result[0]]
     try:
         new = author_db.queue_posts(rows)
