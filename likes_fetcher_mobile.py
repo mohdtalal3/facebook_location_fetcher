@@ -28,6 +28,7 @@ import argparse
 import hashlib
 import json
 import os
+import random
 import sys
 import threading
 import time
@@ -57,6 +58,13 @@ PAGE_SIZE = 50
 TOKEN_EXPIRED = {190, 102, 463, 467}                 # OAuthException: login / session is gone
 RATE_LIMITED = {4, 17, 32, 341, 368, 613, 80004}     # Facebook's "slow down" codes
 HTTP_TRIES = 4                                       # network / 5xx tries of one request
+PAGE_DELAY = (3, 6)                  # seconds between two pages of one post
+PAGE_BREAK_EVERY = 5                 # after every 5th page of a post ...
+PAGE_BREAK = (9, 11)                 # ... stop this many seconds
+POST_DELAY = (7, 14)                 # seconds between two posts
+RATE_LIMIT_PAUSE = (50 * 60, 60 * 60)  # an account that hit the limit waits 50-60 min
+RUN_BEFORE_REST = (30 * 60, 40 * 60)   # work 30-40 min ...
+REST_TIME = (15 * 60, 20 * 60)         # ... then cool down 15-20 min
 LOCK_KEY = 726004                                    # advisory lock: one mobile fetcher at a time
 GENDER = {"MALE": "male", "FEMALE": "female"}        # NEUTER / UNKNOWN are not saved
 
@@ -179,6 +187,12 @@ class MobileWorker(likes_fetcher.Worker):
     """likes_fetcher.Worker with a token instead of a cookie account: same brand
     batches, pauses, rests, daily cap and failure handling; only the reading differs."""
 
+    page_delay = PAGE_DELAY
+    post_delay = POST_DELAY
+    rate_limit_pause = RATE_LIMIT_PAUSE
+    run_before_rest = RUN_BEFORE_REST
+    rest_time = REST_TIME
+
     def __init__(self, token, run, once, proxy=None):
         super().__init__(SimpleNamespace(tag=token_tag(token)), run, once)
         self.token = token
@@ -191,7 +205,7 @@ class MobileWorker(likes_fetcher.Worker):
         saved = bool(target)
         if not target:
             target = likes_scraper.feedback_id(post_id, source_id)  # the web lookup
-        found, cursor = {}, None
+        found, cursor, pages = {}, None, 0
         while not self.run.stop.is_set():
             try:
                 self.usage.add()
@@ -204,6 +218,7 @@ class MobileWorker(likes_fetcher.Worker):
                     raise
                 target, saved = likes_scraper.feedback_id(post_id, source_id), False
                 continue
+            pages += 1
             before = len(found)
             for p in page:
                 found.setdefault(p["author_id"], p)
@@ -214,6 +229,8 @@ class MobileWorker(likes_fetcher.Worker):
                 return len(found)
             if len(found) // 500 > before // 500:
                 likes_fetcher.say(self.tag, f"  {post_id}: {len(found):,} people so far")
+            if pages % PAGE_BREAK_EVERY == 0:
+                self.run.stop.wait(random.uniform(*PAGE_BREAK))
             self.pause()
         return None
 

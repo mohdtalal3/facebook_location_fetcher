@@ -144,27 +144,33 @@ class Run:
 
 
 class Worker:
+    page_delay = PAGE_DELAY            # seconds between two pages of one post
+    post_delay = POST_DELAY            # seconds between two posts
+    rate_limit_pause = RATE_LIMIT_PAUSE  # seconds one account waits after a rate-limit reply
+    run_before_rest = RUN_BEFORE_REST  # work this long ...
+    rest_time = REST_TIME              # ... then rest this long
+
     def __init__(self, account, run, once):
         self.account, self.run, self.once = account, run, once
         self.tag = account.tag
         self.queue = []  # posts taken from the database, not read yet
         self.brand = None  # the brand of that batch
         self.usage = Usage(self.tag)
-        self.next_rest = time.time() + random.uniform(*RUN_BEFORE_REST)
+        self.next_rest = time.time() + random.uniform(*self.run_before_rest)
 
-    def pause(self, delay=PAGE_DELAY):
+    def pause(self, delay=None):
         """Between two requests (pages: PAGE_DELAY, posts: POST_DELAY); now and
         then a longer rest."""
         if time.time() >= self.next_rest:
-            secs = random.uniform(*REST_TIME)
+            secs = random.uniform(*self.rest_time)
             say(self.tag, f"😴 resting {secs / 60:.1f} min")
             self.run.stop.wait(secs)
-            self.next_rest = time.time() + random.uniform(*RUN_BEFORE_REST)
+            self.next_rest = time.time() + random.uniform(*self.run_before_rest)
         else:
-            self.run.stop.wait(random.uniform(*delay))
+            self.run.stop.wait(random.uniform(*(delay or self.page_delay)))
 
     def rate_limit_wait(self):
-        secs = random.uniform(*RATE_LIMIT_PAUSE)
+        secs = random.uniform(*self.rate_limit_pause)
         say(self.tag, f"🛑 rate limited - waiting {secs / 60:.1f} min")
         self.run.stop.wait(secs)
 
@@ -280,7 +286,7 @@ class Worker:
                 with self.run.lock:
                     self.run.posts += 1
                 say(self.tag, f"✓ post {post[0]}: {people:,} people")
-                self.pause(POST_DELAY)
+                self.pause(self.post_delay)
             except LoggedOut as e:
                 self._release(post)
                 say(self.tag, f"🚫 account stopped: {e}. Update its cookie in fb_accounts.txt")
@@ -299,7 +305,7 @@ class Worker:
                 if fails >= MAX_FAILS:
                     say(self.tag, f"❌ {fails} posts failed in a row - stopping this account")
                     break
-                self.pause(POST_DELAY)
+                self.pause(self.post_delay)
 
     def _release(self, post):
         if post:
