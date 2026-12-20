@@ -6,8 +6,9 @@ seconds the counts are ADDED to the row (this VM, today, this script) in one
 atomic UPDATE, so many threads, many terminals and many VMs never overwrite
 each other. Scripts that end with os._exit must call usage.flush() first.
 
-Not counted: browser traffic (AdsPower), the database, and likes_fetcher_mobile
-(it never calls install). Sizes are bytes on the wire without TLS overhead.
+Not counted: browser traffic (AdsPower), the database, and sessions marked
+`_own_proxy = True` (likes_fetcher_mobile's iOS API calls, which use each
+account's own static proxy; only its web feedback-id lookup is counted). Sizes are bytes on the wire without TLS overhead.
 """
 import atexit
 import threading
@@ -41,6 +42,8 @@ def _patch_requests():
 
     def send(self, request, **kwargs):
         resp = original(self, request, **kwargs)
+        if getattr(self, "_own_proxy", False):  # an account's own static proxy: not counted
+            return resp
         try:
             body = request.body
             up = _headers_size(request.headers) + (len(body) if body else 0)

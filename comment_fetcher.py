@@ -24,6 +24,7 @@ from collections import deque
 import psycopg2
 
 import author_db
+import proxy_guard
 import run_log
 import usage
 from author_pipeline import _aggregate, fetch_comments_for_post
@@ -177,6 +178,7 @@ def main():
 
     run_log.set_source("comment", "fetcher")
     usage.install("comment_fetcher")
+    proxy_guard.install()
     lock = only_one_copy()  # noqa: F841 - must stay referenced
     returned = author_db.requeue_own_processing()
     if returned:

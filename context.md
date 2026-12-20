@@ -91,7 +91,11 @@ pfbid_map:      pfbid (PK) → numeric_id  ← repeat sightings = 0 requests
 brand_summary / source_summary: precomputed dashboard numbers
 match_log:      one row per matching batch
 vm_usage:       (vm, day, tool) PK, bytes_down, bytes_up, requests  ← usage.py: bandwidth per VM,
-                added every 10 min (atomic +=), not counted: likes_fetcher_mobile, AdsPower browser
+                added every 10 min (atomic +=). likes_fetcher_mobile counts only its web feedback-id
+                lookup (iOS API calls use each account's own proxy and are skipped); not counted: AdsPower
+proxy_guard.py: comment_fetcher / post_fetcher / location_filler / likes_fetcher_mobile stop ALL workers
+                (like Ctrl+C, forced after 60 s) when the shared proxy answers 407 = finished or bad login;
+                posts failed meanwhile go back untouched. A 407 on a mobile account's own proxy stops only that account
 mobile_accounts: username (PK), password, fakey, proxy, device (jsonb),
                 token, uid, token_minted_at, last_attempt_at, last_error
                 ← mobile_login.py / likes_fetcher_mobile.py

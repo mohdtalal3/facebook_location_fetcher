@@ -607,6 +607,11 @@ def _transaction(work):
             raise
 
 
+def _proxy_stopped():
+    import proxy_guard
+    return proxy_guard.is_tripped()
+
+
 def _valid_feedback_id(value):
     """The id if it is a real feedback id (base64 of "feedback:..."), else None -
     a wrong value saved here would send likes to the wrong post."""
@@ -753,6 +758,11 @@ def requeue_posts(status=PROCESSING):
 def fail_post(post_id):
     """Count a failed attempt: back of the pending queue, or failed after
     MAX_ATTEMPTS. Returns the new status."""
+    if _proxy_stopped():  # the proxy is finished: not the post's fault
+        execute("UPDATE scraped_posts SET status = %s WHERE post_id = %s AND status = %s",
+                (PENDING, str(post_id), PROCESSING))
+        return PENDING
+
     def work(cur):
         cur.execute(
             "UPDATE scraped_posts SET attempts = attempts + 1, scraped_at = %s, "
@@ -906,6 +916,9 @@ def release_like_post(post_id):
 @_retryable
 def fail_like_post(post_id):
     """Count a failed attempt: try again later, or failed after MAX_ATTEMPTS."""
+    if _proxy_stopped():  # the proxy is finished: not the post's fault
+        release_like_post(post_id)
+        return
     _transaction(lambda cur: cur.execute(
         "UPDATE scraped_posts SET like_attempts = like_attempts + 1, "
         "like_status = CASE WHEN like_attempts + 1 >= %s THEN %s ELSE %s END "

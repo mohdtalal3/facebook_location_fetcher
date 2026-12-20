@@ -23,6 +23,7 @@ from concurrent.futures import ThreadPoolExecutor
 
 import author_db
 import cursor_store
+import proxy_guard
 import run_log
 import usage
 from group_post_scraper_v2 import fetch_posts as fetch_group_posts
@@ -257,6 +258,7 @@ def main():
 
     run_log.set_source("post", "fetcher")
     usage.install("post_fetcher")
+    proxy_guard.install()
     log(f"{len(links)} links, {'resuming' if args.resume else 'from the newest posts'}, "
         f"{args.count or 'all'} posts per source. Ctrl+C to stop.")
     try:

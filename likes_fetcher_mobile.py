@@ -41,7 +41,9 @@ from dotenv import load_dotenv
 import author_db
 import likes_fetcher
 import likes_scraper
+import proxy_guard
 import run_log
+import usage
 from author_pipeline import _split_name
 from fb_location_filler_cookie import LoggedOut, RateLimited
 
@@ -110,6 +112,11 @@ def token_tag(token):
     return "m" + hashlib.sha1(token.encode()).hexdigest()[:6]
 
 
+class ProxyDead(LoggedOut):
+    """An account's own proxy answered 407: that account stops (the others go on)."""
+    hint = "Fix or replace its proxy in mobile_accounts, then restart."
+
+
 class Mobile:
     """One token. page() returns one page of the reaction list."""
 
@@ -117,6 +124,7 @@ class Mobile:
         self.token = token
         self.session = requests.Session()
         self.session.trust_env = False  # only the proxy we set below, whatever the environment says
+        self.session._own_proxy = True  # this account's own static proxy: not counted, not the shared one
         if proxy:
             self.session.proxies = {"http": proxy, "https": proxy}
 
@@ -134,10 +142,14 @@ class Mobile:
         for n in range(HTTP_TRIES):
             try:
                 r = self.session.post(URL, data=data, headers=headers, timeout=30)
+                if r.status_code == 407:
+                    raise ProxyDead("this account's proxy answered 407 (finished or wrong login)")
                 if r.status_code < 500:
                     return r
                 last = f"HTTP {r.status_code}"
             except requests.RequestException as e:
+                if proxy_guard.is_407(e):
+                    raise ProxyDead("this account's proxy answered 407 (finished or wrong login)")
                 last = type(e).__name__
             time.sleep(2 * (n + 1))
         raise RuntimeError(f"graph.facebook.com not reachable ({last})")
@@ -264,6 +276,8 @@ def main():
     args = ap.parse_args()
 
     run_log.set_source("likes_mobile", "fetcher")
+    usage.install("likes_fetcher_mobile")  # the web feedback-id lookup only, see Mobile
+    proxy_guard.install()
     accounts = load_accounts()[:args.tokens]
     if not accounts:
         raise SystemExit("No token: put FB_IOS_TOKENS=<token>[,<token>...] in .env, "
@@ -294,6 +308,7 @@ def main():
         for t in threads:
             t.join(timeout=40)
     likes_fetcher.say("-", f"finished: {run.posts} posts, {run.people:,} people saved")
+    usage.flush()
     os._exit(0)
 
 

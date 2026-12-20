@@ -289,7 +289,7 @@ class Worker:
                 self.pause(self.post_delay)
             except LoggedOut as e:
                 self._release(post)
-                say(self.tag, f"🚫 account stopped: {e}. Update its cookie in fb_accounts.txt")
+                say(self.tag, f"🚫 account stopped: {e}. {getattr(e, 'hint', 'Update its cookie in fb_accounts.txt')}")
                 break
             except RateLimited:  # on the account's first page, before a post
                 self._release(post)
