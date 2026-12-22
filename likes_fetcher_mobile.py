@@ -18,6 +18,7 @@ in line). Differences:
     python3 likes_fetcher_mobile.py --limit 20       # only 20 posts, then exit
     python3 likes_fetcher_mobile.py --tokens 1       # use only the first token
     python3 likes_fetcher_mobile.py --retry-failed   # try failed posts again first
+    python3 likes_fetcher_mobile.py --saved-only    # only posts with a saved feedback id (no web lookup)
     python3 likes_fetcher_mobile.py --requeue        # also give back posts left "processing"
 
 A post's list is saved when it is complete. A post whose feedback cannot be read
@@ -205,16 +206,19 @@ class MobileWorker(likes_fetcher.Worker):
     run_before_rest = RUN_BEFORE_REST
     rest_time = REST_TIME
 
-    def __init__(self, token, run, once, proxy=None):
+    def __init__(self, token, run, once, proxy=None, saved_only=False):
         super().__init__(SimpleNamespace(tag=token_tag(token)), run, once)
         self.token = token
         self.proxy = proxy
+        self.saved_only = saved_only  # only posts with a saved feedback id: no web lookup
 
     def read_post(self, client, post_id, source_id):
         """The whole list of one post, saved when complete. Returns the number
         of people, or None if stopped before the end (nothing saved)."""
         target = author_db.post_feedback_id(post_id)  # saved by post_fetcher: no lookup
         saved = bool(target)
+        if not target and self.saved_only:
+            raise NoFeedback("no usable saved feedback id (--saved-only)")
         if not target:
             target = likes_scraper.feedback_id(post_id, source_id)  # the web lookup
         found, cursor, pages = {}, None, 0
@@ -226,7 +230,7 @@ class MobileWorker(likes_fetcher.Worker):
                 self.rate_limit_wait()
                 continue
             except NoFeedback:
-                if not saved or cursor:  # the saved id gave nothing: ask the web lookup once
+                if not saved or cursor or self.saved_only:  # the saved id gave nothing: ask the web lookup once
                     raise
                 target, saved = likes_scraper.feedback_id(post_id, source_id), False
                 continue
@@ -271,6 +275,8 @@ def main():
     ap.add_argument("--limit", type=int, help="only this many posts")
     ap.add_argument("--tokens", type=int, help="use only the first N tokens")
     ap.add_argument("--retry-failed", action="store_true", help="retry failed posts")
+    ap.add_argument("--saved-only", action="store_true",
+                    help="only posts that already have a saved feedback id (no web lookup, no shared proxy)")
     ap.add_argument("--requeue", action="store_true",
                     help="give posts left 'processing' back first (not while likes_fetcher.py runs)")
     args = ap.parse_args()
@@ -290,10 +296,11 @@ def main():
     if args.retry_failed:
         likes_fetcher.say("-", f"{author_db.requeue_like_posts(author_db.FAILED)} failed posts will be retried")
     likes_fetcher.say("-", f"started with {len(accounts)} token(s): "
-                           f"{', '.join(token_tag(a['token']) for a in accounts)}. Ctrl+C to stop.")
+                           f"{', '.join(token_tag(a['token']) for a in accounts)}"
+                           f"{', saved feedback ids only' if args.saved_only else ''}. Ctrl+C to stop.")
 
     run = likes_fetcher.Run(args.limit)
-    threads = [threading.Thread(target=MobileWorker(a["token"], run, args.once, a["proxy"]).work,
+    threads = [threading.Thread(target=MobileWorker(a["token"], run, args.once, a["proxy"], args.saved_only).work,
                                  daemon=True)
                for a in accounts]
     try:

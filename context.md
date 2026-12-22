@@ -57,6 +57,7 @@ A login-walled profile does not need a location or profile link.
 | `single_post_image.py` | Image fetch for the Simple Post tab |
 | `mobile_login.py` | **Mints iOS-app access tokens** by reverse-engineered login (see MOBILE LOGIN below). `--import-accounts <file>`, `--db` / `--db --all`, or standalone `--username/--password/--fakey` |
 | `likes_fetcher_mobile.py` | **Saves likers via the iOS app API** (reads page posts too, which the cookie-based `likes_fetcher.py`/web API cannot). One worker per token from `mobile_accounts` (DB) or `FB_IOS_TOKENS` (.env), each through its own bound proxy. Same brand rotation, pacing and daily cap as `likes_fetcher.py` |
+| `comment_fetcher_ios.py` | **Saves comments via the iOS app API** (query `FBIREFeedbackTopLevelCommentAtConnectionQuery` with the "show all comments" `intent`, variables in `comment_ios_variables.json`): up to 500 top-level comments per request, numeric author id on every comment. Same queue/saving as `comment_fetcher.py` (shares `scraped_posts.status`; claims under `claimed_by = <VM>:ios`, so the two never put back each other's posts). One worker per `mobile_accounts` row with `purpose='comments'`, each through its own proxy; pacing/rests/rate-limit waits as likes_fetcher_mobile. Replies off by default (`--replies` = first level only). An empty 200 answer = throttled account (waits like a rate limit). Numeric post ids need the saved `feedback_id` or the web lookup (iOS refuses `feedback:<numeric id>`) |
 | `ios_likes_test.py` | Quick check: is a token (DB or .env) still good? Prints total likes on a test post |
 | `extras/` | Old/unrelated files moved out of the way (reverse-engineering captures, one-time migration scripts, stale credential files). Gitignored - nothing here is tracked |
 
@@ -99,6 +100,8 @@ proxy_guard.py: comment_fetcher / post_fetcher / location_filler / likes_fetcher
 mobile_accounts: username (PK), password, fakey, proxy, device (jsonb),
                 token, uid, token_minted_at, last_attempt_at, last_error
                 ← mobile_login.py / likes_fetcher_mobile.py
+                purpose: 'likes' (likes_fetcher_mobile) or 'comments' (comment_fetcher_ios), default 'likes';
+                set with `mobile_login.py --set-purpose comments --usernames a,b` or `--import-accounts f --purpose comments`
 ```
 
 `brand_summary`, `source_summary`, `match_log`, the matched columns and

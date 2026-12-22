@@ -676,24 +676,32 @@ def claim_posts(limit):
 
 
 @_retryable
-def pending_brands():
-    """Brands that have comment posts waiting ('' = posts without a brand)."""
+def pending_brands(saved_only=False):
+    """Brands that have comment posts waiting ('' = posts without a brand).
+    saved_only: count only posts that already have a feedback id."""
     def work(cur):
         cur.execute(
             "SELECT DISTINCT COALESCE(LOWER(s.brand), '') FROM scraped_posts p "
             "LEFT JOIN sources s ON s.source_id = p.source_id "
-            "WHERE p.status = %s AND p.interaction = 1", (PENDING,))
+            "WHERE p.status = %s AND p.interaction = 1"
+            + (" AND p.feedback_id IS NOT NULL" if saved_only else ""), (PENDING,))
         return [r[0] for r in cur.fetchall()]
     return _transaction(work)
 
 
 @_retryable
-def claim_brand_posts(brand, limit):
+def claim_brand_posts(brand, limit, owner=None, at_least_sources=True, saved_only=False):
     """Take pending posts of one brand and mark them processing: the oldest
     post of every source first, then the second oldest of every source, and so
     on (old to new inside a source). Takes at least `limit` posts and never
     fewer than the number of the brand's sources, so every source gets a turn
-    in each batch. Returns [(post_id, post_type, source_id)]."""
+    in each batch. Returns [(post_id, post_type, source_id)].
+    owner: the name written in claimed_by (default VM_NAME); the iOS comment
+    fetcher uses its own, so the two fetchers never put back each other's posts.
+    at_least_sources=False takes exactly `limit` posts (still one per source first).
+    saved_only=True takes only posts that already have a feedback id."""
+    owner = owner or VM_NAME
+
     def work(cur):
         # claims of one brand take turns across VMs, so two VMs never fight over
         # the same top rows (the loser would get nothing)
@@ -705,30 +713,43 @@ def claim_brand_posts(brand, limit):
             "         p.source_id "
             "  FROM scraped_posts p LEFT JOIN sources s ON s.source_id = p.source_id "
             "  WHERE p.status = %s AND p.interaction = 1 "
-            "    AND COALESCE(LOWER(s.brand), '') = %s) "
+            "    AND COALESCE(LOWER(s.brand), '') = %s"
+            + (" AND p.feedback_id IS NOT NULL" if saved_only else "") + ") "
             "UPDATE scraped_posts SET status = %s, claimed_by = %s, claimed_at = now() "
             "WHERE status = %s AND post_id IN ("
             "  SELECT post_id FROM t ORDER BY rn, scraped_at "
-            "  LIMIT GREATEST(%s, (SELECT COUNT(DISTINCT source_id) FROM t))) "
+            "  LIMIT " + ("GREATEST(%s, (SELECT COUNT(DISTINCT source_id) FROM t))" if at_least_sources
+                         else "%s") + ") "
             "RETURNING post_id, post_type, source_id",
-            (PENDING, brand, PROCESSING, VM_NAME, PENDING, limit))
+            (PENDING, brand, PROCESSING, owner, PENDING, limit))
         return cur.fetchall()
     return _transaction(work)
 
 
 @_retryable
-def requeue_own_processing(include_unowned=True):
+def requeue_own_processing(include_unowned=True, owner=None):
     """Put back the posts THIS machine had taken and not finished. Another VM's
     posts are left alone. At start (include_unowned=True) posts with no owner
     count as ours: they are from before VMs were named. When stopping with
-    Ctrl+C, only the posts that carry our name are given back."""
+    Ctrl+C, only the posts that carry our name are given back.
+    owner: another name than VM_NAME (the iOS comment fetcher's own)."""
+    owner = owner or VM_NAME
+
     def work(cur):
         cur.execute("UPDATE scraped_posts SET status = %s, claimed_by = NULL, claimed_at = NULL "
                     "WHERE status = %s AND interaction = 1 AND "
                     "(claimed_by = %s OR (%s AND claimed_by IS NULL))",
-                    (PENDING, PROCESSING, VM_NAME, include_unowned))
+                    (PENDING, PROCESSING, owner, include_unowned))
         return cur.rowcount
     return _transaction(work)
+
+
+@_retryable
+def release_post(post_id):
+    """Give a comment post back untouched (account stopped, Ctrl+C)."""
+    _transaction(lambda cur: cur.execute(
+        "UPDATE scraped_posts SET status = %s, claimed_by = NULL, claimed_at = NULL "
+        "WHERE post_id = %s AND status = %s", (PENDING, str(post_id), PROCESSING)))
 
 
 @_retryable
@@ -834,21 +855,24 @@ def claim_like_posts(count):
 
 
 @_retryable
-def pending_like_brands():
-    """Brands that still have posts whose likes were not read ('' = posts without a brand)."""
+def pending_like_brands(saved_only=False):
+    """Brands that still have posts whose likes were not read ('' = posts without a brand).
+    saved_only: count only posts that already have a feedback id."""
     def work(cur):
         cur.execute(
             "SELECT DISTINCT COALESCE(LOWER(s.brand), '') FROM scraped_posts p "
             "LEFT JOIN sources s ON s.source_id = p.source_id "
-            "WHERE p.like_status = 0 AND p.source_id IS NOT NULL")
+            "WHERE p.like_status = 0 AND p.source_id IS NOT NULL"
+            + (" AND p.feedback_id IS NOT NULL" if saved_only else ""))
         return [r[0] for r in cur.fetchall()]
     return _transaction(work)
 
 
 @_retryable
-def claim_like_brand_posts(brand, count):
+def claim_like_brand_posts(brand, count, saved_only=False):
     """Take the `count` oldest posts of ONE brand whose likes were not read yet
-    (retries last) and mark them processing. Returns [(post_id, source_id)]."""
+    (retries last) and mark them processing. Returns [(post_id, source_id)].
+    saved_only=True takes only posts that already have a feedback id."""
     def work(cur):
         cur.execute(
             "UPDATE scraped_posts SET like_status = %s WHERE post_id IN ("
@@ -856,6 +880,7 @@ def claim_like_brand_posts(brand, count):
             "  LEFT JOIN sources s ON s.source_id = p.source_id "
             "  WHERE p.like_status = 0 AND p.source_id IS NOT NULL "
             "    AND COALESCE(LOWER(s.brand), '') = %s "
+            + ("    AND p.feedback_id IS NOT NULL " if saved_only else "") +
             "  ORDER BY p.like_attempts, p.scraped_at ASC LIMIT %s "
             "  FOR UPDATE OF p SKIP LOCKED) "
             "RETURNING post_id, source_id, scraped_at, like_attempts", (PROCESSING, brand, count))
@@ -972,25 +997,47 @@ def set_saved_source_id(url, source_id):
 # ---------------------------------------------------------------------------
 # Mobile accounts (mobile_login.py / likes_fetcher_mobile.py)
 # ---------------------------------------------------------------------------
+MOBILE_PURPOSES = ("likes", "comments")
+
+
 @_retryable
-def upsert_mobile_account(username, password, fakey=None, proxy=None):
-    """Add or update an account's login credentials (token/device untouched)."""
+def upsert_mobile_account(username, password, fakey=None, proxy=None, purpose=None):
+    """Add or update an account's login credentials (token/device untouched).
+    purpose: 'likes' or 'comments'. A new account without one is 'likes'; an
+    existing account keeps its purpose unless one is given."""
+    if purpose is not None and purpose not in MOBILE_PURPOSES:
+        raise ValueError(f"purpose must be one of {MOBILE_PURPOSES}")
     execute(
-        "INSERT INTO mobile_accounts (username, password, fakey, proxy) VALUES (%s, %s, %s, %s) "
+        "INSERT INTO mobile_accounts (username, password, fakey, proxy, purpose) "
+        "VALUES (%s, %s, %s, %s, COALESCE(%s, 'likes')) "
         "ON CONFLICT (username) DO UPDATE SET password = EXCLUDED.password, "
-        "fakey = EXCLUDED.fakey, proxy = EXCLUDED.proxy",
-        (username, password, fakey, proxy))
+        "fakey = EXCLUDED.fakey, proxy = EXCLUDED.proxy, "
+        "purpose = COALESCE(%s, mobile_accounts.purpose)",
+        (username, password, fakey, proxy, purpose, purpose))
+
+
+@_retryable
+def set_mobile_purpose(usernames, purpose):
+    """Give accounts a new purpose ('likes' or 'comments'). Returns how many
+    accounts changed. Their token, proxy and device stay as they are."""
+    if purpose not in MOBILE_PURPOSES:
+        raise ValueError(f"purpose must be one of {MOBILE_PURPOSES}")
+    def work(cur):
+        cur.execute("UPDATE mobile_accounts SET purpose = %s WHERE username = ANY(%s) "
+                    "AND purpose <> %s", (purpose, list(usernames), purpose))
+        return cur.rowcount
+    return _transaction(work)
 
 
 @_retryable
 def mobile_accounts(need_login_only=False):
     """[{username, password, fakey, proxy, device, token, uid}, ...].
     need_login_only=True skips accounts that already have a token."""
-    sql = ("SELECT username, password, fakey, proxy, device, token, uid FROM mobile_accounts")
+    sql = ("SELECT username, password, fakey, proxy, device, token, uid, purpose FROM mobile_accounts")
     if need_login_only:
         sql += " WHERE token IS NULL"
     rows = fetch_all(sql + " ORDER BY username")
-    cols = ("username", "password", "fakey", "proxy", "device", "token", "uid")
+    cols = ("username", "password", "fakey", "proxy", "device", "token", "uid", "purpose")
     return [dict(zip(cols, r)) for r in rows]
 
 
@@ -1017,8 +1064,10 @@ def active_mobile_tokens():
     return [r[0] for r in rows]
 
 
-def active_mobile_accounts():
-    """[{username, token, proxy}, ...] - each account's own bound proxy, so
-    likes requests go out the same way its login did (not this machine's IP)."""
-    rows = fetch_all("SELECT username, token, proxy FROM mobile_accounts WHERE token IS NOT NULL")
+def active_mobile_accounts(purpose="likes"):
+    """[{username, token, proxy}, ...] of one purpose ('likes' or 'comments') -
+    each account's own bound proxy, so requests go out the same way its login
+    did (not this machine's IP)."""
+    rows = fetch_all("SELECT username, token, proxy FROM mobile_accounts "
+                     "WHERE token IS NOT NULL AND purpose = %s ORDER BY username", (purpose,))
     return [{"username": r[0], "token": r[1], "proxy": r[2]} for r in rows]

@@ -144,6 +144,10 @@ CREATE TABLE IF NOT EXISTS mobile_accounts (
     last_error    TEXT
 );
 
+-- what an account is used for: 'likes' (likes_fetcher_mobile.py) or 'comments'
+-- (comment_fetcher_ios.py). Existing accounts become 'likes'.
+ALTER TABLE mobile_accounts ADD COLUMN IF NOT EXISTS purpose TEXT NOT NULL DEFAULT 'likes';
+
 -- ---- bandwidth per VM (usage.py): bytes our scrapers send/receive, per day ----
 CREATE TABLE IF NOT EXISTS vm_usage (
     vm         TEXT NOT NULL,

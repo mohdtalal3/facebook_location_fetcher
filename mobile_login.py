@@ -387,6 +387,12 @@ def main():
     ap.add_argument("--fakey", help="the account's 2FA (TOTP) secret, base32")
     ap.add_argument("--accounts", help="a file of pasted account blocks instead of one account (no DB)")
     ap.add_argument("--import-accounts", help="pasted account blocks -> mobile_accounts table, no login")
+    ap.add_argument("--purpose", choices=author_db.MOBILE_PURPOSES,
+                     help="with --import-accounts: what the accounts are for (default: likes; "
+                          "an account already in the table keeps its purpose)")
+    ap.add_argument("--set-purpose", choices=author_db.MOBILE_PURPOSES,
+                     help="change the purpose of the accounts named in --usernames")
+    ap.add_argument("--usernames", help="with --set-purpose: account names, comma separated")
     ap.add_argument("--db", action="store_true", help="log in accounts from the mobile_accounts table")
     ap.add_argument("--all", action="store_true", help="with --db: also re-login accounts that already have a token")
     ap.add_argument("--proxy", help="http://user:pass@host:port (default: no proxy)")
@@ -394,10 +400,23 @@ def main():
                      help="seconds to wait between accounts in a batch (default 8)")
     args = ap.parse_args()
 
+    if args.set_purpose:
+        names = [n.strip() for n in (args.usernames or "").split(",") if n.strip()]
+        if not names:
+            sys.exit("--set-purpose needs --usernames name1,name2")
+        known = {a["username"] for a in author_db.mobile_accounts()}
+        missing = [n for n in names if n not in known]
+        if missing:
+            sys.exit(f"not in mobile_accounts: {', '.join(missing)} - nothing changed")
+        print(f"{author_db.set_mobile_purpose(names, args.set_purpose)} account(s) are now "
+              f"for {args.set_purpose}.")
+        return
+
     if args.import_accounts:
         n = 0
         for a in _parse_accounts_file(args.import_accounts):
-            author_db.upsert_mobile_account(a["username"], a["password"], a.get("fakey"), a.get("proxy"))
+            author_db.upsert_mobile_account(a["username"], a["password"], a.get("fakey"), a.get("proxy"),
+                                            purpose=args.purpose)
             n += 1
         print(f"{n} account(s) imported into mobile_accounts.")
         return

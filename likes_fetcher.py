@@ -149,6 +149,23 @@ class Worker:
     rate_limit_pause = RATE_LIMIT_PAUSE  # seconds one account waits after a rate-limit reply
     run_before_rest = RUN_BEFORE_REST  # work this long ...
     rest_time = REST_TIME              # ... then rest this long
+    unit = "people"                    # what a post's result is called in the messages
+
+    # The queue: a subclass (comment_fetcher_ios.py) works on other posts and
+    # changes only these four. Posts are (post_id, source_id, ...).
+    saved_only = False                 # True: only posts that already have a feedback id
+
+    def pending_brands(self):
+        return author_db.pending_like_brands(self.saved_only)
+
+    def claim_posts(self, brand, count):
+        return author_db.claim_like_brand_posts(brand, count, self.saved_only)
+
+    def release_post(self, post_id):
+        author_db.release_like_post(post_id)
+
+    def fail_post(self, post_id):
+        author_db.fail_like_post(post_id)
 
     def __init__(self, account, run, once):
         self.account, self.run, self.once = account, run, once
@@ -231,7 +248,7 @@ class Worker:
         """Give the posts of the batch that were not started back."""
         for post in self.queue:
             try:
-                author_db.release_like_post(post[0])
+                self.release_post(post[0])
             except Exception as e:
                 run_log.log(f"could not release {post[0]}: {e}")
         self.queue = []
@@ -246,11 +263,11 @@ class Worker:
         """BRAND_BATCH oldest posts of the brand that needs an account most."""
         tried = set()
         while True:
-            brands = [b for b in author_db.pending_like_brands() if b not in tried]
+            brands = [b for b in self.pending_brands() if b not in tried]
             if not brands:
                 return []
             brand = self.run.choose(brands)
-            posts = author_db.claim_like_brand_posts(brand, BRAND_BATCH)
+            posts = self.claim_posts(brand, BRAND_BATCH)
             if posts:
                 self.brand = brand
                 say(self.tag, f"▶ {brand or '(no brand)'}: {len(posts)} posts")
@@ -280,12 +297,12 @@ class Worker:
                 post = self.queue.pop(0)
                 people = self.read_post(login, *post)
                 if people is None:
-                    author_db.release_like_post(post[0])
+                    self.release_post(post[0])
                     break
                 fails = 0
                 with self.run.lock:
                     self.run.posts += 1
-                say(self.tag, f"✓ post {post[0]}: {people:,} people")
+                say(self.tag, f"✓ post {post[0]}: {people:,} {self.unit}")
                 self.pause(self.post_delay)
             except LoggedOut as e:
                 self._release(post)
@@ -299,7 +316,7 @@ class Worker:
                 say(self.tag, f"⚠️ post {post[0] if post else '?'}: {run_log.mask(e)[:100]}")
                 if post:
                     try:
-                        author_db.fail_like_post(post[0])
+                        self.fail_post(post[0])
                     except Exception as db_error:
                         run_log.log(f"could not record the failure: {db_error}")
                 if fails >= MAX_FAILS:
@@ -309,7 +326,7 @@ class Worker:
 
     def _release(self, post):
         if post:
-            author_db.release_like_post(post[0])
+            self.release_post(post[0])
 
 
 def only_one_copy():
