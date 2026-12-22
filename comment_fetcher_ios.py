@@ -62,12 +62,19 @@ FRIENDLY = "FBIREFeedbackTopLevelCommentAtConnectionQuery"
 CLIENT_DOC_ID = "17704151183265632993686107630"      # the iOS app's id of that query
 PAGE_SIZE = 500                      # top-level comments per request (the server may return fewer)
 REPLY_PAGE_SIZE = 100                # replies of one comment per request
+EMPTY_TRIES = 3                      # an empty / non-JSON answer is tried this many times, then the account stops
+EMPTY_WAIT = 5                       # seconds before the 2nd try, twice that before the 3rd
 MAX_PAGES = 40                       # safety: pages of one post (20,000 comments)
 GENDER = {"MALE": "male", "FEMALE": "female"}        # NEUTER / UNKNOWN are not saved
 OWNER = f"{author_db.VM_NAME}:ios"   # claimed_by of our posts: comment_fetcher.py never puts them back
 LOCK_KEY = 726005                    # advisory lock: one iOS comment fetcher at a time
 VARIABLES = json.load(open(os.path.join(os.path.dirname(os.path.abspath(__file__)),
                                         "comment_ios_variables.json")))
+
+
+class AccountBlocked(LoggedOut):
+    """Facebook answers this account with nothing usable: checkpoint or block."""
+    hint = "Open the account in a browser (through its own proxy) and clear the checkpoint, then restart."
 
 
 def _nodes(text):
@@ -181,9 +188,18 @@ class IosComments:
 
     def _read(self, variables):
         """(comments, page_info) of one request, or the right exception."""
-        r = self._post(variables)
-        if not r.content:  # an empty answer: this account is throttled right now
-            raise RateLimited(f"HTTP {r.status_code}, empty answer (account throttled)")
+        for n in range(EMPTY_TRIES):
+            r = self._post(variables)
+            if r.content and _nodes(r.text):
+                break
+            if n < EMPTY_TRIES - 1:  # retry a few times, then give up on the account
+                time.sleep(EMPTY_WAIT * (n + 1))
+        else:
+            # An empty or non-JSON answer to a request that normally works is not
+            # a rate limit (Facebook sends a proper error code for that): the
+            # account is checkpointed or blocked, so this account stops.
+            raise AccountBlocked(f"HTTP {r.status_code}, {'empty' if not r.content else 'not JSON'} "
+                                 f"answer {EMPTY_TRIES} times in a row")
         comments, info, errors, has_feedback = parse(r.text)
         for err in errors:
             code = err.get("code") if isinstance(err, dict) else None
@@ -196,8 +212,6 @@ class IosComments:
             if errors:
                 msg = errors[0].get("message") if isinstance(errors[0], dict) else errors[0]
                 raise RuntimeError(f"Facebook error: {str(msg)[:120]}")
-            if not _nodes(r.text):
-                raise RuntimeError(f"HTTP {r.status_code}, not JSON")
             raise NoFeedback("no feedback for this post")
         return comments, info
 
